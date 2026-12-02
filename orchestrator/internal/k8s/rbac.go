@@ -3,6 +3,7 @@ package k8s
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -67,7 +68,23 @@ func (c *Client) CreateClusterRoleBinding(ctx context.Context, name, clusterRole
 	}
 	_, err := c.Clientset.RbacV1().ClusterRoleBindings().Create(ctx, crb, metav1.CreateOptions{})
 	if errors.IsAlreadyExists(err) {
-		return nil
+		// The names are per cluster name, not per install: a binding left by
+		// an earlier cluster with the same name can bind another namespace's
+		// ServiceAccount. Keep it only if it binds exactly this one, otherwise
+		// replace it (delete and create: the role has no update on bindings).
+		existing, gerr := c.Clientset.RbacV1().ClusterRoleBindings().Get(ctx, name, metav1.GetOptions{})
+		if gerr != nil {
+			return fmt.Errorf("checking existing cluster role binding %s: %w", name, gerr)
+		}
+		if existing.RoleRef == crb.RoleRef && slices.Equal(existing.Subjects, crb.Subjects) {
+			return nil
+		}
+		uid := existing.UID
+		if derr := c.Clientset.RbacV1().ClusterRoleBindings().Delete(ctx, name,
+			metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}}); derr != nil && !errors.IsNotFound(derr) {
+			return fmt.Errorf("replacing stale cluster role binding %s: %w", name, derr)
+		}
+		_, err = c.Clientset.RbacV1().ClusterRoleBindings().Create(ctx, crb, metav1.CreateOptions{})
 	}
 	if err != nil {
 		return fmt.Errorf("creating cluster role binding %s: %w", name, err)

@@ -9,15 +9,17 @@ import (
 	"encoding/pem"
 	"fmt"
 	"math/big"
+	"strings"
+
+	"golang.org/x/crypto/ssh"
 )
 
 // GenerateSSHKeyPair returns an OpenSSH-compatible keypair: a PKCS#1 PEM
 // private key (which the ssh client reads directly) and an authorized_keys
 // line.
 //
-// Stdlib only, deliberately: the orchestrator image is FROM scratch (no
-// ssh-keygen to shell out to) and golang.org/x/crypto is not a direct
-// dependency of this module.
+// Generated in Go: the orchestrator image is FROM scratch (no ssh-keygen to
+// shell out to).
 func GenerateSSHKeyPair(comment string) (privPEM []byte, authorizedKey []byte, err error) {
 	key, err := rsa.GenerateKey(rand.Reader, 3072)
 	if err != nil {
@@ -37,6 +39,16 @@ func GenerateSSHKeyPair(comment string) (privPEM []byte, authorizedKey []byte, e
 		line += " " + comment
 	}
 	return privPEM, []byte(line), nil
+}
+
+// AuthorizedKeyFromPrivate returns the authorized_keys line of an unencrypted
+// OpenSSH or PEM private key.
+func AuthorizedKeyFromPrivate(privPEM []byte) (string, error) {
+	signer, err := ssh.ParsePrivateKey(privPEM)
+	if err != nil {
+		return "", fmt.Errorf("parsing the SSH private key: %w", err)
+	}
+	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer.PublicKey()))), nil
 }
 
 func sshString(b []byte) []byte {

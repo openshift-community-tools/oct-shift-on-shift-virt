@@ -85,7 +85,7 @@ func (s *StepExecutor) doConfigureStorage(ctx context.Context, nc *crd.NestedClu
 		return "", fmt.Errorf("no nested kubeconfig yet (PostInstall did not store one)")
 	}
 
-	sc, provisioner, err := s.resolveInfraStorageClass(ctx, nc.Spec.Storage.InfraStorageClassName)
+	sc, provisioner, err := s.infraStorageClass(ctx, nc)
 	if err != nil {
 		return "", err
 	}
@@ -175,7 +175,7 @@ func (s *StepExecutor) configureVirtualization(ctx context.Context, nc *crd.Nest
 		s.updateCRStatus(ctx, nc)
 		return nil
 	}
-	sc, provisioner, err := s.resolveInfraStorageClass(ctx, nc.Spec.Storage.InfraStorageClassName)
+	sc, provisioner, err := s.infraStorageClass(ctx, nc)
 	vsc := ""
 	if err == nil {
 		vsc = s.resolveInfraSnapshotClass(ctx, provisioner)
@@ -210,6 +210,40 @@ func setCondition(nc *crd.NestedCluster, typ string, status metav1.ConditionStat
 	meta.SetStatusCondition(&nc.Status.Conditions, metav1.Condition{
 		Type: typ, Status: status, Reason: reason, Message: msg, ObservedGeneration: nc.Generation,
 	})
+}
+
+// infraStorageClass is the host class of the cluster's nested storage: the
+// spec's, else (the host default) the class the CSI controller is already
+// configured for, else the host default. A re-run used to resolve the default
+// again and, when the host default had changed, recreate the nested
+// kubevirt-csi StorageClass on the new class of a live cluster.
+func (s *StepExecutor) infraStorageClass(ctx context.Context, nc *crd.NestedCluster) (name, provisioner string, err error) {
+	want := nc.Spec.Storage.InfraStorageClassName
+	if want == "" {
+		if want, err = s.configuredInfraClass(ctx, nc); err != nil {
+			return "", "", err
+		}
+	}
+	return s.resolveInfraStorageClass(ctx, want)
+}
+
+// configuredInfraClass reads the host class back from the controller's
+// driver-config (ensureDriverConfig, the one class it allows); "" if none.
+func (s *StepExecutor) configuredInfraClass(ctx context.Context, nc *crd.NestedCluster) (string, error) {
+	cm, err := s.client.Clientset.CoreV1().ConfigMaps(nc.Spec.Namespace).Get(ctx, "driver-config", metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("reading the nested storage's host class (driver-config): %w", err)
+	}
+	var e struct {
+		AllowList []string `json:"allowList"`
+	}
+	if yaml.Unmarshal([]byte(cm.Data["infraStorageClassEnforcement"]), &e) != nil || len(e.AllowList) != 1 {
+		return "", nil
+	}
+	return e.AllowList[0], nil
 }
 
 // resolveInfraStorageClass picks the host class: the wizard's choice, else

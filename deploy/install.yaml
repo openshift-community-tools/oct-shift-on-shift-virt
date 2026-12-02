@@ -39,6 +39,14 @@ rules:
   verbs:
   - get
   - list
+# backend-security-kit IdentifyUsers: a TokenReview names the caller in the
+# auth log lines.
+- apiGroups:
+  - authentication.k8s.io
+  resources:
+  - tokenreviews
+  verbs:
+  - create
 - apiGroups:
   - kubevirt.io
   resources:
@@ -382,7 +390,7 @@ spec:
     spec:
       containers:
       - name: plugin
-        image: quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.7.0-ocp4.22
+        image: quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.8.0-ocp4.22
         ports:
         - containerPort: 9443
           protocol: TCP
@@ -441,8 +449,15 @@ metadata:
   labels:
     app: sos-orchestrator
     app.kubernetes.io/part-of: oct-shift-on-shift-virt
+  annotations:
+    # Settings an admin sets for this cluster; the storefront keeps their values on Update.
+    communitytools.io/preserve-env: AUTH_MODE,EDGE_PROXY_VLAN_IP,EDGE_PROXY_NAD,EDGE_PROXY_VLAN_PREFIX,BASTION_BASE_IMAGE,DNS_VM_BASE_IMAGE,RELEASE_GRAPH_URL,RELEASE_ARCH
 spec:
   replicas: 1
+  # One orchestrator at a time: during a rolling update two would drive the
+  # same clusters (MountISO, teardown sweeps) at once.
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: sos-orchestrator
@@ -454,7 +469,7 @@ spec:
       serviceAccountName: sos-orchestrator
       containers:
       - name: orchestrator
-        image: quay.io/openshift-community-tools/oct-shift-on-shift-virt-orchestrator:0.7.0-ocp4.22
+        image: quay.io/openshift-community-tools/oct-shift-on-shift-virt-orchestrator:0.8.0-ocp4.22
         imagePullPolicy: Always
         ports:
         - name: https

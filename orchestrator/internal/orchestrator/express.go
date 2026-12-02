@@ -82,8 +82,8 @@ func expressCredsSecret(cluster string) string    { return cluster + "-express-c
 func goldenSnapshotName(pvc string) string        { return pvc + "-golden" }
 
 // sharedSnapshotName is the clone's view of a golden snapshot. Its
-// VolumeSnapshotContent ("<name>-content") is cluster-scoped, so the name
-// carries the clone's name.
+// VolumeSnapshotContent is cluster-scoped (snapshotContentName: the name
+// carries the clone's name and UID).
 func sharedSnapshotName(clone, pvc string) string { return clone + "-" + pvc + "-golden" }
 
 // rootDiskPVC returns the PVC behind a VM's "rootdisk" volume.
@@ -154,7 +154,7 @@ func (s *StepExecutor) RefreshMaster(ctx context.Context, nc *crd.NestedCluster)
 	}
 	log.Info("master booted for a refresh; waiting for its certificates to renew")
 	logs, err := s.runExpressJob(ctx, nc, "refresh", "wait-api.sh", nc.Status.KubeconfigRef, false,
-		[]corev1.EnvVar{{Name: "SETTLE_SECONDS", Value: "300"}}, 45*time.Minute)
+		[]corev1.EnvVar{{Name: "SETTLE_SECONDS", Value: "300"}}, expressRefreshDeadline)
 	if err != nil {
 		return fmt.Errorf("master did not become healthy: %w", err)
 	}
@@ -342,7 +342,7 @@ func (s *StepExecutor) cloneVMs(ctx context.Context, nc *crd.NestedCluster) erro
 			return err
 		}
 		localSnap := sharedSnapshotName(nc.Spec.ClusterName, pvc)
-		if err := s.client.ShareSnapshotToNamespace(ctx, dstNs, localSnap, driver, handle, snapClass); err != nil {
+		if err := s.client.CloneSnapshotToNamespace(ctx, dstNs, localSnap, snapshotContentName(nc, localSnap), driver, handle, snapClass); err != nil {
 			return err
 		}
 		if _, _, _, err := s.client.WaitForVolumeSnapshot(ctx, dstNs, localSnap, 5*time.Minute); err != nil {
@@ -512,7 +512,7 @@ func (s *StepExecutor) cloneBastionUserData(ctx context.Context, nc, master *crd
 		}
 	}
 	pubKey := ""
-	if b, err := s.client.GetSecretData(ctx, nc.Spec.Namespace, nc.Spec.ClusterName+"-ssh-key", "ssh-publickey"); err == nil {
+	if b, err := s.client.GetSecretData(ctx, nc.Spec.Namespace, sshSecretNameFor(nc), "ssh-publickey"); err == nil {
 		pubKey = strings.TrimSpace(string(b))
 	}
 	if pubKey == "" {
@@ -642,9 +642,18 @@ func (s *StepExecutor) startExpressJob(ctx context.Context, nc *crd.NestedCluste
 	return jobName, nil
 }
 
+// The wait-api.sh Job deadlines sit just above the script's own budgets, so
+// the script's FATAL message, not the deadline, says what timed out: API 15 +
+// operators 20 + kubelets 30 = 65 minutes; a refresh adds 5 of settling and
+// up to 10 + 10 of re-checks = 90.
+const (
+	expressWaitDeadline    = 70 * time.Minute
+	expressRefreshDeadline = 95 * time.Minute
+)
+
 // waitCloneAPI waits for the cloned API and operators (master credentials).
 func (s *StepExecutor) waitCloneAPI(ctx context.Context, nc *crd.NestedCluster) error {
-	logs, err := s.runExpressJob(ctx, nc, "wait", "wait-api.sh", expressSourceKCSecret(nc.Spec.ClusterName), false, nil, 25*time.Minute)
+	logs, err := s.runExpressJob(ctx, nc, "wait", "wait-api.sh", expressSourceKCSecret(nc.Spec.ClusterName), false, nil, expressWaitDeadline)
 	if err != nil {
 		return fmt.Errorf("waiting for the cloned cluster: %w", err)
 	}
@@ -883,20 +892,32 @@ func (s *StepExecutor) CheckIsolation(ctx context.Context, nc *crd.NestedCluster
 		"succeeded", job.Status.Succeeded > 0)
 }
 
-// deleteSharedSnapshotContents removes a clone's Retain VolumeSnapshotContents
-// (cluster-scoped, so the namespace deletion misses them). The CSI snapshots
-// stay: they belong to the master.
+// deleteSharedSnapshotContents removes a clone's shared golden snapshots and
+// their Retain VolumeSnapshotContents (cluster-scoped, so the namespace
+// deletion misses them), whatever the contents are called, and checks they
+// are gone (all at once, one wait). The CSI snapshots stay: they belong to
+// the master.
 func (s *StepExecutor) deleteSharedSnapshotContents(ctx context.Context, clusterNs string) {
-	vsc := schema.GroupVersionResource{Group: "snapshot.storage.k8s.io", Version: "v1", Resource: "volumesnapshotcontents"}
-	list, err := s.client.DynamicClient.Resource(vsc).List(ctx, metav1.ListOptions{})
+	log := s.logger.WithComponent("express")
+	contents, err := s.client.ContentsForNamespace(ctx, clusterNs)
 	if err != nil {
+		log.Info("could not list the clone's snapshot contents (non-fatal)", "error", err.Error())
 		return
 	}
-	for _, c := range list.Items {
-		ns, _, _ := unstructured.NestedString(c.Object, "spec", "volumeSnapshotRef", "namespace")
+	var snaps []string
+	seen := map[string]bool{}
+	for _, c := range contents {
+		snap, _, _ := unstructured.NestedString(c.Object, "spec", "volumeSnapshotRef", "name")
 		policy, _, _ := unstructured.NestedString(c.Object, "spec", "deletionPolicy")
-		if ns == clusterNs && policy == "Retain" && strings.HasSuffix(c.GetName(), "-golden-content") {
-			_ = s.client.DynamicClient.Resource(vsc).Delete(ctx, c.GetName(), metav1.DeleteOptions{})
+		if policy == "Retain" && strings.HasSuffix(snap, "-golden") && !seen[snap] {
+			seen[snap] = true
+			snaps = append(snaps, snap)
 		}
+	}
+	if len(snaps) == 0 {
+		return
+	}
+	if err := s.client.DeleteClonedSnapshots(ctx, clusterNs, time.Minute, snaps...); err != nil {
+		log.Info("shared golden snapshots not fully removed (non-fatal)", "snapshots", strings.Join(snaps, ","), "error", err.Error())
 	}
 }

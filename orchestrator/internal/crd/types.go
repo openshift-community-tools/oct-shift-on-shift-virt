@@ -184,7 +184,9 @@ type NestedClusterSpec struct {
 // StorageConfig controls nested-cluster storage backed by the host.
 //
 // InfraStorageClassName empty means: the host's default *virtualization*
-// StorageClass, else its default StorageClass — read live, never hardcoded.
+// StorageClass, else its default StorageClass — read live, never hardcoded,
+// when nested storage is first configured, then kept (the CSI controller's
+// driver-config) so a changed host default never moves a live cluster.
 // AllowanceGi is the host storage the nested cluster may consume; it becomes
 // a ResourceQuota on the cluster's namespace together with the cluster's own
 // disks (and the boot images when virtualization is enabled).
@@ -532,6 +534,11 @@ func (nc *NestedCluster) StorageSettingsApply() bool {
 
 // NodeCount is the number of node VMs (masters, workers and infra).
 func (s NestedClusterSpec) NodeCount() int { return s.Masters.Count + s.Workers.Count + s.Infra.Count }
+
+// LastAppliedAnnotation is where `oc apply` keeps the whole applied object,
+// so a NestedCluster created that way holds any secret sent in its spec there
+// too (pullSecret, sshPrivateKey, bastion.password).
+const LastAppliedAnnotation = "kubectl.kubernetes.io/last-applied-configuration"
 
 // IsClone reports whether the cluster is cloned from a master.
 func (nc *NestedCluster) IsClone() bool { return nc.Spec.Source != nil && nc.Spec.Source.Master != "" }

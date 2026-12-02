@@ -3,7 +3,6 @@ package k8s
 import (
 	"context"
 	"fmt"
-	"log"
 	"strings"
 	"time"
 
@@ -98,7 +97,7 @@ func (c *Client) DeleteNamespaceForce(ctx context.Context, name string, timeout 
 	// controller from finishing its own PVC finalization ("persistentvolumeclaim
 	// X still exists" — observed run 6 teardown, 40min+ hang), so waiting for
 	// the namespace alone can never resolve. Give contents a bounded grace,
-	// then log each one's volumeHandle (orphan trail) and strip finalizers.
+	// then log each one's snapshotHandle (orphan trail) and strip finalizers.
 	if err := c.forceContentsGone(ctx, name, 2*time.Minute); err != nil {
 		return fmt.Errorf("forcing snapshot contents gone for stuck namespace %s: %w", name, err)
 	}
@@ -196,9 +195,9 @@ func (c *Client) sweepContentsForNamespace(ctx context.Context, ns string) error
 	return nil
 }
 
-// contentsForNamespace lists cluster-scoped VolumeSnapshotContents whose
+// ContentsForNamespace lists cluster-scoped VolumeSnapshotContents whose
 // volumeSnapshotRef points into ns (live or already-deleting).
-func (c *Client) contentsForNamespace(ctx context.Context, ns string) ([]unstructured.Unstructured, error) {
+func (c *Client) ContentsForNamespace(ctx context.Context, ns string) ([]unstructured.Unstructured, error) {
 	list, err := c.DynamicClient.Resource(vscGVR).List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return nil, err
@@ -214,9 +213,29 @@ func (c *Client) contentsForNamespace(ctx context.Context, ns string) ([]unstruc
 	return out, nil
 }
 
+// contentsForSnapshots is ContentsForNamespace for the VolumeSnapshots
+// ns/names (filtered here: the API cannot select on spec fields).
+func (c *Client) contentsForSnapshots(ctx context.Context, ns string, names ...string) ([]unstructured.Unstructured, error) {
+	all, err := c.ContentsForNamespace(ctx, ns)
+	if err != nil {
+		return nil, err
+	}
+	var out []unstructured.Unstructured
+	for _, item := range all {
+		ref, _, _ := unstructured.NestedString(item.Object, "spec", "volumeSnapshotRef", "name")
+		for _, name := range names {
+			if ref == name {
+				out = append(out, item)
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
 // forceContentsGone waits `timeout` for the contents pointing into ns to
 // finalize after being deleted, then (and only then) force-strips their
-// finalizers. Before stripping, each content's volumeHandle is logged: that
+// finalizers. Before stripping, each content's snapshotHandle is logged: that
 // is the CSI-level orphan trail an operator needs to clean the backing
 // VolumeSnapshot manually. This is the catch #9 last resort — run 6's
 // teardown hung 40+ minutes because the namespace controller refused to
@@ -224,7 +243,7 @@ func (c *Client) contentsForNamespace(ctx context.Context, ns string) ([]unstruc
 func (c *Client) forceContentsGone(ctx context.Context, ns string, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	for {
-		left, err := c.contentsForNamespace(ctx, ns)
+		left, err := c.ContentsForNamespace(ctx, ns)
 		if err != nil {
 			return err
 		}
@@ -233,13 +252,8 @@ func (c *Client) forceContentsGone(ctx context.Context, ns string, timeout time.
 		}
 		if time.Now().After(deadline) {
 			for i := range left {
-				item := &left[i]
-				vh, _, _ := unstructured.NestedString(item.Object, "spec", "volumeHandle")
-				log.Printf("[teardown] WARNING: volumeSnapshotContent %s (volumeHandle=%s) still stuck after delete; stripping finalizers — its backing VolumeSnapshot may be orphaned and need manual cleanup",
-					item.GetName(), vh)
-				item.SetFinalizers([]string{})
-				if _, uerr := c.DynamicClient.Resource(vscGVR).Update(ctx, item, metav1.UpdateOptions{}); uerr != nil && !errors.IsNotFound(uerr) {
-					return fmt.Errorf("stripping finalizers on content %s: %w", item.GetName(), uerr)
+				if err := c.releaseContent(ctx, &left[i], "still stuck after delete while namespace "+ns+" is stuck"); err != nil {
+					return err
 				}
 			}
 			return nil
@@ -298,7 +312,8 @@ func (c *Client) NamespaceExists(ctx context.Context, name string) (bool, error)
 
 // NamespaceOwnerLabel marks a namespace as created for (owned by) a nested
 // cluster. Only namespaces carrying it with the cluster's name are reused on
-// create or deleted on teardown.
+// create or deleted on teardown. The cluster's ClusterUserDefinedNetwork and
+// its cluster-scoped bindings carry the same label.
 const NamespaceOwnerLabel = "oct-shift-on-shift-virt/cluster"
 
 // NamespaceOwnedBy reports whether a namespace was created for this cluster.

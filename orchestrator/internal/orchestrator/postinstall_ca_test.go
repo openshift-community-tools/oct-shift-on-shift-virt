@@ -1,11 +1,20 @@
 package orchestrator
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/pem"
 	"os"
 	"strings"
 	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes/fake"
+
+	"github.com/OOsemka/oct-shift-on-shift-virt/orchestrator/internal/crd"
+	"github.com/OOsemka/oct-shift-on-shift-virt/orchestrator/internal/k8s"
+	"github.com/OOsemka/oct-shift-on-shift-virt/orchestrator/internal/logging"
 )
 
 func TestParseCABundle(t *testing.T) {
@@ -62,5 +71,28 @@ func TestValidKubeconfigInstallerFormat(t *testing.T) {
 		if validKubeconfig(bad) {
 			t.Errorf("%q must be rejected", bad)
 		}
+	}
+}
+
+// A PostInstall re-run after the wait-install pod is gone (no CA in its log)
+// keeps the CA bundle of the stored kubeconfig, which holds the router CA,
+// instead of writing the installer's kubeconfig with its API CAs only.
+func TestKubeconfigCAKeepsTheStoredBundle(t *testing.T) {
+	ctx := context.Background()
+	routerCA := base64.StdEncoding.EncodeToString(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("api-and-router")}))
+	stored := "apiVersion: v1\nkind: Config\nclusters:\n- cluster:\n    certificate-authority-data: " + routerCA +
+		"\n    server: https://api.x:6443\n  name: x\ncontexts:\n- context:\n    cluster: x\n    user: admin\n  name: admin\n" +
+		"current-context: admin\nusers:\n- name: admin\n  user:\n    token: t\n"
+	nc := labAt(crd.PhasePostInstall)
+	s := NewStepExecutor(&k8s.Client{Clientset: fake.NewSimpleClientset(&corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "lab-kubeconfig", Namespace: labNs},
+		Data:       map[string][]byte{"kubeconfig": []byte(stored)},
+	})}, logging.New())
+	if got := s.kubeconfigCA(ctx, nc); got != routerCA {
+		t.Errorf("got %q, want the stored kubeconfig's CA bundle", got)
+	}
+	s = NewStepExecutor(&k8s.Client{Clientset: fake.NewSimpleClientset()}, logging.New())
+	if got := s.kubeconfigCA(ctx, nc); got != "" {
+		t.Errorf("no wait-install CA and no stored kubeconfig: got %q, want the installer's kept", got)
 	}
 }

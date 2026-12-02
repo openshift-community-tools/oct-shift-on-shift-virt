@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"github.com/OOsemka/oct-shift-on-shift-virt/orchestrator/internal/k8s"
 	"github.com/OOsemka/oct-shift-on-shift-virt/orchestrator/internal/logging"
 	"github.com/OOsemka/oct-shift-on-shift-virt/orchestrator/internal/release"
+	"github.com/openshift-community-tools/oct-storefront/backend-security-kit/auth"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -114,6 +116,42 @@ func (s *Server) writeError(w http.ResponseWriter, status int, msg string) {
 	s.writeJSON(w, status, map[string]string{"error": msg})
 }
 
+// maxRequestBody bounds every request body. The largest real one, a wizard
+// spec with install-config overrides, pull secret and SSH keys, is tens of KB;
+// a NestedCluster object can't exceed about 1.5 MB in etcd anyway.
+const maxRequestBody = 1 << 20
+
+// readBody reads the request body up to maxRequestBody. On failure it writes
+// 413 (too large) or 400 and returns false.
+func (s *Server) readBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequestBody))
+	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			s.writeError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("request body larger than %d bytes", maxRequestBody))
+		} else {
+			s.writeError(w, http.StatusBadRequest, "failed to read request body")
+		}
+		return nil, false
+	}
+	return body, true
+}
+
+// redactSpec drops the write-only secrets from a NestedCluster before it is
+// returned. The orchestrator moves them into Secrets and clears them from the
+// object, but they are present until it has done so. A cluster created with
+// `oc apply` also holds them in the last-applied annotation, so that goes too,
+// with managedFields (bookkeeping no client of this API needs).
+func redactSpec(obj *unstructured.Unstructured) map[string]interface{} {
+	out := obj.DeepCopy().Object
+	unstructured.RemoveNestedField(out, "spec", "pullSecret")
+	unstructured.RemoveNestedField(out, "spec", "sshPrivateKey")
+	unstructured.RemoveNestedField(out, "spec", "bastion", "password")
+	unstructured.RemoveNestedField(out, "metadata", "annotations", crd.LastAppliedAnnotation)
+	unstructured.RemoveNestedField(out, "metadata", "managedFields")
+	return out
+}
+
 func (s *Server) healthz(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
@@ -179,13 +217,12 @@ func (s *Server) getCluster(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusNotFound, "cluster not found")
 		return
 	}
-	s.writeJSON(w, http.StatusOK, obj.Object)
+	s.writeJSON(w, http.StatusOK, redactSpec(obj))
 }
 
 func (s *Server) createCluster(w http.ResponseWriter, r *http.Request) {
-	body, err := io.ReadAll(r.Body)
-	if err != nil {
-		s.writeError(w, http.StatusBadRequest, "failed to read request body")
+	body, ok := s.readBody(w, r)
+	if !ok {
 		return
 	}
 
@@ -205,13 +242,16 @@ func (s *Server) createCluster(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, code, err.Error())
 		return
 	}
-	s.writeJSON(w, http.StatusCreated, created.Object)
+	s.writeJSON(w, http.StatusCreated, redactSpec(created))
 }
 
 // createNestedCluster is the single create path (wizard and quick cluster):
 // network checks, address availability and pool membership, then the CR.
 func (s *Server) createNestedCluster(ctx context.Context, spec crd.NestedClusterSpec) (*unstructured.Unstructured, int, error) {
 	if err := crd.ValidateClusterNamespace(spec.Namespace); err != nil {
+		return nil, http.StatusBadRequest, err
+	}
+	if err := spec.CheckSSHKeyRef(); err != nil {
 		return nil, http.StatusBadRequest, err
 	}
 	// A clone must name a real master and keep its internal layout; the
@@ -230,6 +270,17 @@ func (s *Server) createNestedCluster(ctx context.Context, spec crd.NestedCluster
 			return nil, http.StatusBadRequest, fmt.Errorf("a clone must keep the master's network, sizing and storage class, and use host routes")
 		}
 	}
+	// A second create of the same cluster: say so, before the namespace and
+	// network checks (they would blame that cluster's own objects).
+	if existing, err := s.existingCluster(ctx, spec.ClusterName); err != nil {
+		return nil, http.StatusInternalServerError, err
+	} else if existing != nil {
+		phase, _, _ := unstructured.NestedString(existing.Object, "status", "phase")
+		if existing.GetDeletionTimestamp() != nil || phase == string(crd.PhaseDeleting) {
+			return nil, http.StatusConflict, fmt.Errorf("a cluster named %q is still being deleted; wait until it is gone", spec.ClusterName)
+		}
+		return nil, http.StatusConflict, fmt.Errorf("a cluster named %q already exists", spec.ClusterName)
+	}
 	// The cluster gets its own namespace: refuse one that already exists
 	// unless this cluster created it, so a later delete cannot wipe it.
 	if ns, err := s.client.Clientset.CoreV1().Namespaces().Get(ctx, spec.Namespace, metav1.GetOptions{}); err == nil {
@@ -238,6 +289,9 @@ func (s *Server) createNestedCluster(ctx context.Context, spec crd.NestedCluster
 		}
 	} else if !apierrors.IsNotFound(err) {
 		return nil, http.StatusInternalServerError, fmt.Errorf("checking namespace %q: %w", spec.Namespace, err)
+	}
+	if code, err := s.cudnConflict(ctx, spec.ClusterName, spec.Namespace); err != nil {
+		return nil, code, err
 	}
 	if err := spec.ValidateNetwork(); err != nil {
 		return nil, http.StatusBadRequest, err
@@ -288,6 +342,42 @@ func (s *Server) createNestedCluster(ctx context.Context, spec crd.NestedCluster
 
 	s.logger.Info("cluster created", "cluster", spec.ClusterName, "namespace", ncNamespace)
 	return created, 0, nil
+}
+
+// existingCluster returns the NestedCluster with that name, or nil.
+func (s *Server) existingCluster(ctx context.Context, name string) (*unstructured.Unstructured, error) {
+	if name == "" {
+		return nil, nil
+	}
+	obj, err := s.client.DynamicClient.Resource(nestedClusterGVR).Namespace(clusterNamespace).Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("checking cluster %q: %w", name, err)
+	}
+	return obj, nil
+}
+
+// cudnConflict refuses a cluster name whose network can't be the cluster's:
+// the ClusterUserDefinedNetwork is cluster-wide and named after the cluster,
+// so a same-named one that isn't this cluster's would only stop the install
+// at CreateNetwork, with the same message (k8s.CUDNProblem).
+func (s *Server) cudnConflict(ctx context.Context, name, namespace string) (int, error) {
+	if name == "" {
+		return 0, nil // no name yet: refused for that elsewhere
+	}
+	existing, err := s.client.GetCUDN(ctx, name)
+	if apierrors.IsNotFound(err) {
+		return 0, nil
+	}
+	if err != nil {
+		return http.StatusInternalServerError, fmt.Errorf("checking network %q: %w", name, err)
+	}
+	if err := k8s.CUDNProblem(existing, name, namespace); err != nil {
+		return http.StatusConflict, err
+	}
+	return 0, nil
 }
 
 // markDeleting sets the Deleting phase in an object's status (in memory).
@@ -392,13 +482,34 @@ func (s *Server) getKubeconfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	data, err := s.client.GetSecretData(r.Context(), ns, secretRef, "kubeconfig")
-	if err != nil {
-		s.writeError(w, http.StatusInternalServerError, "failed to read kubeconfig from "+ns+"/"+secretRef+": "+err.Error())
+	data, ok := s.readCredential(w, r, ns, secretRef, "kubeconfig", "kubeconfig")
+	if !ok {
 		return
 	}
-
 	s.writeJSON(w, http.StatusOK, map[string]string{"kubeconfig": string(data)})
+}
+
+// readCredential reads a nested cluster's admin credential with the caller's
+// own token, never the orchestrator's ServiceAccount: the API server lets
+// through exactly the users who could read the Secret themselves, in every
+// auth mode. On failure it writes the response and returns false.
+func (s *Server) readCredential(w http.ResponseWriter, r *http.Request, ns, secret, key, what string) ([]byte, bool) {
+	data, err := s.client.GetSecretDataAsUser(r.Context(), auth.UserToken(r.Context()), ns, secret, key)
+	switch {
+	case err == nil:
+		return data, true
+	case errors.Is(err, k8s.ErrNoUserToken), apierrors.IsUnauthorized(err):
+		s.writeError(w, http.StatusUnauthorized, "reading the "+what+" needs your login token")
+	case apierrors.IsForbidden(err):
+		// "message" too: the console shows it instead of a generic 403 text.
+		msg := fmt.Sprintf("you are not allowed to read the %s: it needs get secrets in namespace %s", what, ns)
+		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": msg, "message": msg})
+	case apierrors.IsNotFound(err):
+		s.writeError(w, http.StatusNotFound, what+" not found in "+ns+"/"+secret)
+	default:
+		s.writeError(w, http.StatusInternalServerError, "failed to read "+what+" from "+ns+"/"+secret+": "+err.Error())
+	}
+	return nil, false
 }
 
 // getExternalCA returns the public CA certificate that signs the host-route
@@ -438,12 +549,10 @@ func (s *Server) getKubeadmin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	data, err := s.client.GetSecretData(r.Context(), ns, secretRef, "password")
-	if err != nil {
-		s.writeError(w, http.StatusInternalServerError, "failed to read kubeadmin password from "+ns+"/"+secretRef+": "+err.Error())
+	data, ok := s.readCredential(w, r, ns, secretRef, "password", "kubeadmin password")
+	if !ok {
 		return
 	}
-
 	s.writeJSON(w, http.StatusOK, map[string]string{"password": string(data)})
 }
 
@@ -460,9 +569,8 @@ func (s *Server) getClusterLogs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) previewConfig(w http.ResponseWriter, r *http.Request) {
-	body, err := io.ReadAll(r.Body)
-	if err != nil {
-		s.writeError(w, http.StatusBadRequest, "failed to read request body")
+	body, ok := s.readBody(w, r)
+	if !ok {
 		return
 	}
 

@@ -5,9 +5,9 @@
 Standalone OpenShift Console plugin that deploys full, standalone OpenShift clusters on KubeVirt virtual machines — OpenShift-on-OpenShift, not HyperShift. A wizard collects the cluster definition; an orchestrator drives an agent-based install end to end and hands back a kubeconfig.
 
 - **Plugin ID:** `oct-shift-on-shift-virt`
-- **Version:** `0.7.0`
-- **Image:** `quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.7.0-ocp4.22` and `:0.7.0-ocp4.21` (`<semver>-ocp<major.minor>`; always publish both minors)
-- **Orchestrator image:** `quay.io/openshift-community-tools/oct-shift-on-shift-virt-orchestrator:0.7.0-ocp4.22` and `:0.7.0-ocp4.21` (companion)
+- **Version:** `0.8.0`
+- **Image:** `quay.io/openshift-community-tools/oct-shift-on-shift-virt:0.8.0-ocp4.22` and `:0.8.0-ocp4.21` (`<semver>-ocp<major.minor>`; always publish both minors)
+- **Orchestrator image:** `quay.io/openshift-community-tools/oct-shift-on-shift-virt-orchestrator:0.8.0-ocp4.22` and `:0.8.0-ocp4.21` (companion)
 - **Git branch:** `main` tracks the newest supported minor (4.22); an `ocp-X.Y` branch is cut only when PatternFly or console APIs diverge
 
 Validated on OpenShift **4.22** (PatternFly 6), installing nested OpenShift 4.22. Open from **Community Tools → Compute** after the storefront ([oct-storefront](https://github.com/openshift-community-tools/oct-storefront)) and this plugin are enabled.
@@ -156,6 +156,29 @@ oc apply -f deploy/install.yaml
 ```
 
 Then enable `oct-shift-on-shift-virt` in `consoles.operator.openshift.io/cluster` `spec.plugins`. **Add success is not Ready** — confirm both the plugin and `sos-orchestrator` Deployments are Running.
+
+## Upgrade and downgrade
+
+Update through the storefront: it brings the matching orchestrator, CRD and permissions.
+
+**Downgrading to 0.7.0:** 0.8.0 and later give the ISO's (and an Express clone's) cluster-scoped VolumeSnapshotContents per-install names, `<snapshot>-<8 hex>-content`, while 0.7.0's teardown looks for fixed names. A cluster created after the upgrade and deleted after the downgrade leaves those contents behind. They are `Retain` copies, so deleting them deletes no backend snapshot. Once the cluster is gone, remove them by the namespace they point into. The command only deletes a content whose VolumeSnapshot is gone, or is another one with the same name (its UID is not the one the content is bound to; one not bound yet is kept), so a cluster created again in that namespace keeps its own:
+
+```bash
+NS=<namespace of the deleted cluster>
+oc get volumesnapshotcontent --no-headers \
+  -o custom-columns=NAME:.metadata.name,NS:.spec.volumeSnapshotRef.namespace,SNAP:.spec.volumeSnapshotRef.name,UID:.spec.volumeSnapshotRef.uid \
+  | awk -v ns="$NS" '$2 == ns' | grep -E -- '^[^ ]+-[0-9a-f]{8}-content ' \
+  | while read -r name ns snap uid; do
+      live=$(oc get volumesnapshot -n "$ns" "$snap" --ignore-not-found -o jsonpath='{.metadata.uid}') || continue
+      if [ -z "$live" ] || { [ "$uid" != "<none>" ] && [ "$uid" != "$live" ]; }; then
+        oc delete volumesnapshotcontent "$name"
+      fi
+    done
+```
+
+## Uninstall
+
+The storefront's **Remove** only disables the console plugin. To remove everything (the nested clusters, the orchestrator, the CRDs and the cluster-wide permissions), follow [docs/uninstall.md](docs/uninstall.md): `hack/uninstall.sh` lists what it would delete, and `hack/uninstall.sh --yes` deletes it. Do not just delete the `oct-shift-on-shift-virt` project. That leaves the nested clusters and a cluster-wide binding behind.
 
 ## Contributing
 
