@@ -11,6 +11,16 @@ import (
 
 var dns1123 = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
 
+// CheckSSHKeyRef refuses spec.sshKeyRef. The cluster's SSH key Secret is always
+// <cluster>-ssh-key in its new namespace, written by CreateSecrets, so a ref
+// could name nothing there; it used to be ignored or to break CreateSecrets.
+func (s *NestedClusterSpec) CheckSSHKeyRef() error {
+	if s.SSHKeyRef.Name != "" {
+		return fmt.Errorf("spec.sshKeyRef is not supported: put the public key in spec.sshKey, and a private key, if any, in spec.sshPrivateKey or spec.sshPrivateKeyRef")
+	}
+	return nil
+}
+
 // ValidateNetwork checks the network and external access settings of a new
 // cluster before anything is created. Every problem is reported at once, in
 // words a person filling in the wizard understands. Mistakes it stops (all

@@ -166,13 +166,44 @@ func (s *StepExecutor) labCredentials(ctx context.Context, crNs string) (string,
 // clearSpecPullSecret removes spec.pullSecret from the stored object once it
 // has been copied into the cluster's Secret.
 func (s *StepExecutor) clearSpecPullSecret(ctx context.Context, nc *crd.NestedCluster) {
-	patch := []byte(`{"spec":{"pullSecret":null}}`)
-	if _, err := s.client.DynamicClient.Resource(nestedClusterGVR).Namespace(nc.Namespace).
-		Patch(ctx, nc.Name, types.MergePatchType, patch, metav1.PatchOptions{}); err != nil {
-		s.logger.WithCluster(nc.Spec.ClusterName).Error("could not clear spec.pullSecret", "error", err.Error())
-		return
+	if s.clearSpecField(ctx, nc, "pullSecret") {
+		nc.Spec.PullSecret = ""
 	}
-	nc.Spec.PullSecret = ""
+}
+
+// clearSpecSSHPrivateKey does the same for spec.sshPrivateKey once it is in
+// the cluster's SSH key Secret.
+func (s *StepExecutor) clearSpecSSHPrivateKey(ctx context.Context, nc *crd.NestedCluster) {
+	if s.clearSpecField(ctx, nc, "sshPrivateKey") {
+		nc.Spec.SSHPrivateKey = ""
+	}
+}
+
+func (s *StepExecutor) clearSpecField(ctx context.Context, nc *crd.NestedCluster, field string) bool {
+	if _, err := s.client.DynamicClient.Resource(nestedClusterGVR).Namespace(nc.Namespace).
+		Patch(ctx, nc.Name, types.MergePatchType, clearSpecPatch(map[string]interface{}{field: nil}), metav1.PatchOptions{}); err != nil {
+		s.logger.WithCluster(nc.Spec.ClusterName).Error("could not clear spec."+field, "error", err.Error())
+		return false
+	}
+	return true
+}
+
+// clearSpecPatch is a merge patch that sets the given spec fields and removes
+// the last-applied annotation: a cluster created with `oc apply` holds the
+// same secrets there.
+func clearSpecPatch(spec map[string]interface{}) []byte {
+	b, _ := json.Marshal(map[string]interface{}{
+		"metadata": map[string]interface{}{"annotations": map[string]interface{}{crd.LastAppliedAnnotation: nil}},
+		"spec":     spec,
+	})
+	return b
+}
+
+// pullSecretNameFor is the cluster's pull secret in its own namespace, which
+// CreateSecrets always writes. Later phases read it by this name: nothing
+// CreateSecrets sets in memory survives an orchestrator restart.
+func pullSecretNameFor(nc *crd.NestedCluster) string {
+	return nc.Spec.ClusterName + "-pull-secret"
 }
 
 func (s *StepExecutor) createSecrets(ctx context.Context, nc *crd.NestedCluster) error {
@@ -180,35 +211,31 @@ func (s *StepExecutor) createSecrets(ctx context.Context, nc *crd.NestedCluster)
 	crNs := "oct-shift-on-shift-virt"
 
 	labPull, labSSH := s.labCredentials(ctx, crNs)
+	// Whatever the source, the pull secret ends up in pullSecretNameFor(nc);
+	// spec.pullSecretRef keeps naming the source in the operator namespace.
 	switch {
 	case nc.Spec.PullSecret != "":
-		secretName := nc.Spec.ClusterName + "-pull-secret"
-		if err := s.client.CreatePullSecret(ctx, ns, secretName, nc.Spec.PullSecret); err != nil {
+		if err := s.client.CreatePullSecret(ctx, ns, pullSecretNameFor(nc), nc.Spec.PullSecret); err != nil {
 			return fmt.Errorf("creating pull secret: %w", err)
 		}
-		nc.Spec.PullSecretRef = crd.SecretRef{Name: secretName}
 		// The pull secret is now in a Secret; it must not stay readable in
 		// the NestedCluster object (anyone who can read clusters could read
 		// it). Later phases read the Secret, not the spec.
 		s.clearSpecPullSecret(ctx, nc)
 	case nc.Spec.PullSecretRef.Name == "" && labPull != "":
 		// Lab defaults: the pull secret admins stored once.
-		secretName := nc.Spec.ClusterName + "-pull-secret"
-		if err := s.client.CreatePullSecret(ctx, ns, secretName, labPull); err != nil {
+		if err := s.client.CreatePullSecret(ctx, ns, pullSecretNameFor(nc), labPull); err != nil {
 			return fmt.Errorf("creating pull secret from lab defaults: %w", err)
 		}
-		nc.Spec.PullSecretRef = crd.SecretRef{Name: secretName}
 		s.logger.WithCluster(nc.Spec.ClusterName).Info("pull secret taken from the lab defaults")
 	default:
 		srcName := nc.Spec.PullSecretRef.Name
 		if srcName == "" {
 			srcName = "pull-secret"
 		}
-		dstName := nc.Spec.ClusterName + "-pull-secret"
-		if err := s.client.CopySecret(ctx, crNs, srcName, ns, dstName); err != nil {
+		if err := s.client.CopySecret(ctx, crNs, srcName, ns, pullSecretNameFor(nc)); err != nil {
 			return fmt.Errorf("copying pull secret to cluster namespace: %w", err)
 		}
-		nc.Spec.PullSecretRef = crd.SecretRef{Name: dstName}
 	}
 
 	// Registry credentials for our private helper images (sos-ssh-helper,
@@ -219,9 +246,14 @@ func (s *StepExecutor) createSecrets(ctx context.Context, nc *crd.NestedCluster)
 		return fmt.Errorf("copying quay-pull-secret into cluster namespace: %w", err)
 	}
 
-	sshSecretName := nc.Spec.ClusterName + "-ssh-key"
-	if strings.TrimSpace(nc.Spec.SSHKey) == "" && nc.Spec.SSHKeyRef.Name == "" && labSSH != "" {
+	sshSecretName := sshSecretNameFor(nc)
+	privateKeyGiven := nc.Spec.SSHPrivateKey != "" || nc.Spec.SSHPrivateKeyRef.Name != ""
+	if strings.TrimSpace(nc.Spec.SSHKey) == "" && labSSH != "" && !privateKeyGiven {
 		// Lab defaults: the operator's public key, authorised on every node.
+		// Not with a private key of the cluster's own: storePrivateKey below
+		// stores its matching public half instead (the lab key would sit next
+		// to a private key it does not match, and ConfigureNodes could not log
+		// in).
 		nc.Spec.SSHKey = labSSH
 		s.logger.WithCluster(nc.Spec.ClusterName).Info("SSH public key taken from the lab defaults",
 			"fingerprint", crd.SSHKeyFingerprint(labSSH))
@@ -230,23 +262,41 @@ func (s *StepExecutor) createSecrets(ctx context.Context, nc *crd.NestedCluster)
 		if err := s.client.CreateSSHKeySecret(ctx, ns, sshSecretName, nc.Spec.SSHKey); err != nil {
 			return fmt.Errorf("creating SSH key secret: %w", err)
 		}
-		nc.Spec.SSHKeyRef = crd.SecretRef{Name: sshSecretName}
 	}
 
 	// Private half (ConfigureNodes + node-guard SSH into the nested VMs from
 	// a Job inside the cluster namespace; the key must live here, not only
 	// on the operator's laptop).
+	// A private key given without any public key: the Secret was not
+	// created above. Create it with the matching public key, so the nodes
+	// authorise the key ConfigureNodes will use.
+	storePrivateKey := func(priv []byte) error {
+		if nc.Spec.SSHKey == "" {
+			pub, err := k8s.AuthorizedKeyFromPrivate(priv)
+			if err != nil {
+				return err
+			}
+			if err := s.client.CreateSSHKeySecret(ctx, ns, sshSecretName, pub); err != nil {
+				return err
+			}
+			nc.Spec.SSHKey = pub
+		}
+		return s.client.UpdateSecretData(ctx, ns, sshSecretName, "ssh-privatekey", priv)
+	}
 	switch {
 	case nc.Spec.SSHPrivateKey != "":
-		if err := s.client.UpdateSecretData(ctx, ns, sshSecretName, "ssh-privatekey", []byte(nc.Spec.SSHPrivateKey)); err != nil {
+		if err := storePrivateKey([]byte(nc.Spec.SSHPrivateKey)); err != nil {
 			return fmt.Errorf("storing SSH private key: %w", err)
 		}
+		// Like the pull secret: now in a Secret, it must not stay readable
+		// in the NestedCluster object.
+		s.clearSpecSSHPrivateKey(ctx, nc)
 	case nc.Spec.SSHPrivateKeyRef.Name != "":
 		val, err := s.client.GetSecretData(ctx, crNs, nc.Spec.SSHPrivateKeyRef.Name, "ssh-privatekey")
 		if err != nil {
 			return fmt.Errorf("reading sshPrivateKeyRef %s: %w", nc.Spec.SSHPrivateKeyRef.Name, err)
 		}
-		if err := s.client.UpdateSecretData(ctx, ns, sshSecretName, "ssh-privatekey", val); err != nil {
+		if err := storePrivateKey(val); err != nil {
 			return fmt.Errorf("storing SSH private key from ref: %w", err)
 		}
 	default:
@@ -282,7 +332,6 @@ func (s *StepExecutor) createSecrets(ctx context.Context, nc *crd.NestedCluster)
 			"no sshPrivateKey supplied (the console wizard cannot collect one): generated an automation keypair; your pasted key remains authorised alongside it",
 			"secret", sshSecretName, "user_key_kept", userKey != "")
 		nc.Spec.SSHKey = authorized
-		nc.Spec.SSHKeyRef = crd.SecretRef{Name: sshSecretName}
 	}
 
 	return nil
@@ -1266,10 +1315,38 @@ if __name__ == "__main__":
 `, apiVIP, ingressVIP, localZone)
 }
 
+// installSecrets reads the pull secret and the authorised SSH key(s) for the
+// install-config from the Secrets CreateSecrets always writes in the cluster
+// namespace, by their fixed names: after an orchestrator restart the spec has
+// neither the pull secret nor what CreateSecrets set in memory, and
+// spec.sshKeyRef/pullSecretRef hold whatever the user sent. A missing Secret
+// is an error: an ISO without the automation key would only fail at
+// ConfigureNodes.
+func (s *StepExecutor) installSecrets(ctx context.Context, nc *crd.NestedCluster) (pullSecret, sshKey []byte, err error) {
+	clusterNs := nc.Spec.Namespace
+	pullSecret, err = s.client.GetSecretData(ctx, clusterNs, pullSecretNameFor(nc), ".dockerconfigjson")
+	if err != nil {
+		return nil, nil, fmt.Errorf("getting pull secret: %w", err)
+	}
+	sshKey, err = s.client.GetSecretData(ctx, clusterNs, sshSecretNameFor(nc), "ssh-publickey")
+	if err != nil {
+		return nil, nil, fmt.Errorf("getting SSH key: %w", err)
+	}
+	return pullSecret, sshKey, nil
+}
+
 func (s *StepExecutor) generateISO(ctx context.Context, nc *crd.NestedCluster) error {
 	log := s.logger.WithCluster(nc.Spec.ClusterName).WithComponent("installer")
 	crNs := nc.Namespace           // CR namespace (has internet access)
 	clusterNs := nc.Spec.Namespace // cluster namespace (cUDN, no internet)
+	// A new ISO means new install state: on an installed cluster it would
+	// overwrite <cluster>-installer-state and could reach no node anyway.
+	if installed, err := s.clusterInstalled(ctx, nc); err != nil || installed {
+		if installed {
+			log.Info("cluster is already installed (kubeconfig secret present); no new ISO is generated")
+		}
+		return err
+	}
 
 	var hosts []installer.HostConfig
 	for _, node := range nc.Status.Nodes {
@@ -1281,13 +1358,9 @@ func (s *StepExecutor) generateISO(ctx context.Context, nc *crd.NestedCluster) e
 		})
 	}
 
-	pullSecretName := nc.Spec.PullSecretRef.Name
-	if pullSecretName == "" {
-		pullSecretName = nc.Spec.ClusterName + "-pull-secret"
-	}
-	pullSecret, err := s.client.GetSecretData(ctx, clusterNs, pullSecretName, ".dockerconfigjson")
+	pullSecret, sshKey, err := s.installSecrets(ctx, nc)
 	if err != nil {
-		return fmt.Errorf("getting pull secret: %w", err)
+		return err
 	}
 
 	// The release to install: spec.ocpVersion ("4.22" = newest 4.22.z)
@@ -1304,18 +1377,6 @@ func (s *StepExecutor) generateISO(ctx context.Context, nc *crd.NestedCluster) e
 	}
 	log.Info("installing OpenShift release", "requested", nc.Spec.OCPVersion,
 		"version", nc.Status.ReleaseVersion, "image", nc.Status.ReleaseImage)
-
-	sshKeyName := nc.Spec.SSHKeyRef.Name
-	if sshKeyName == "" && nc.Spec.SSHKey != "" {
-		sshKeyName = nc.Spec.ClusterName + "-ssh-key"
-	}
-	var sshKey []byte
-	if sshKeyName != "" {
-		sshKey, err = s.client.GetSecretData(ctx, clusterNs, sshKeyName, "ssh-publickey")
-		if err != nil {
-			return fmt.Errorf("getting SSH key: %w", err)
-		}
-	}
 
 	installConfig := installer.GenerateInstallConfig(nc.Spec, hosts, string(pullSecret), string(sshKey))
 	if nc.Spec.InstallConfigOverrides != "" {
@@ -1701,6 +1762,19 @@ echo "ISO generation complete"
 	if err := s.client.WaitForJobCompletion(ctx, crNs, jobName, 30*time.Minute); err != nil {
 		return fmt.Errorf("ISO generation failed: %w", err)
 	}
+	// The snapshot of the previous ISO is stale now. MountISO only takes a
+	// snapshot that does not exist yet, so without this a re-generated ISO
+	// never reached the nodes. Its new snapshot gets a new backend handle,
+	// which tells MountISO that every node needs the new ISO. With a Retain
+	// VolumeSnapshotClass the old backend snapshot stays; nothing else would
+	// say so.
+	if handle, content, err := s.client.RetainedContent(ctx, crNs, isoSourceSnapshot(nc)); err == nil && content != "" {
+		log.Info("the previous agent ISO snapshot's content is Retain: its backend snapshot stays after this delete; delete it on the storage backend if it is not wanted",
+			"content", content, "snapshotHandle", handle)
+	}
+	if err := s.client.DeleteVolumeSnapshot(ctx, crNs, isoSourceSnapshot(nc)); err != nil {
+		return fmt.Errorf("deleting the snapshot of the previous ISO: %w", err)
+	}
 
 	log.Info("ISO generation complete, copying installer state to cluster namespace")
 
@@ -1759,10 +1833,38 @@ func (s *StepExecutor) isoSnapshotClass(ctx context.Context, storageClass string
 	return vsc, nil
 }
 
+// snapshotContentName names the cluster-scoped VolumeSnapshotContent behind a
+// snapshot shared into this cluster's namespace. It carries the start of the
+// NestedCluster's UID, so it is new for every install: a content of an
+// earlier cluster with the same name can outlive it (stuck deleting), and
+// with the fixed name "<snapshot>-content" a redeploy then failed at MountISO
+// (M-SOS-15).
+func snapshotContentName(nc *crd.NestedCluster, snapshot string) string {
+	uid := strings.ReplaceAll(string(nc.UID), "-", "")
+	if len(uid) > 8 {
+		uid = uid[:8]
+	}
+	if uid == "" {
+		return snapshot + "-content"
+	}
+	return snapshot + "-" + uid + "-content"
+}
+
 func (s *StepExecutor) mountISO(ctx context.Context, nc *crd.NestedCluster) error {
 	log := s.logger.WithCluster(nc.Spec.ClusterName).WithComponent("installer")
 	crNs := nc.Namespace
 	clusterNs := nc.Spec.Namespace
+	// An installed cluster boots from its disks (PostInstall ejected the ISO).
+	// Re-mounting would stop its masters and, for an ISO PVC that looked
+	// stale, wipe their boot sectors: a MountISO re-run on a Ready cluster
+	// stopped a master that way. Nothing here can reinstall a live cluster
+	// anyway (ConfigureNodes skips installed clusters), so do nothing.
+	if installed, err := s.clusterInstalled(ctx, nc); err != nil || installed {
+		if installed {
+			log.Info("cluster is already installed (kubeconfig secret present); the ISO is not re-mounted")
+		}
+		return err
+	}
 	// The ISO reaches the cluster namespace through a VolumeSnapshot, so the
 	// VM StorageClass needs a VolumeSnapshotClass for its driver. Its name
 	// differs per cluster (odf-… vs ocs-… on ODF, others elsewhere): resolve
@@ -1773,7 +1875,7 @@ func (s *StepExecutor) mountISO(ctx context.Context, nc *crd.NestedCluster) erro
 	}
 	srcPVC := nc.Spec.ClusterName + "-installer"
 	blockPVC := nc.Spec.ClusterName + "-iso-block"
-	snapName := nc.Spec.ClusterName + "-iso-block-snap"
+	snapName := isoSourceSnapshot(nc)
 	dstSnapName := nc.Spec.ClusterName + "-iso"
 
 	// Step 1: dd the ISO from the filesystem PVC to a block PVC (both in orchestrator ns)
@@ -1798,7 +1900,7 @@ func (s *StepExecutor) mountISO(ctx context.Context, nc *crd.NestedCluster) erro
 
 	// Step 3: Clone snapshot to cluster namespace
 	log.Info("cloning snapshot to cluster namespace")
-	if err := s.client.CloneSnapshotToNamespace(ctx, clusterNs, dstSnapName, driver, handle, snapshotClass); err != nil {
+	if err := s.client.CloneSnapshotToNamespace(ctx, clusterNs, dstSnapName, snapshotContentName(nc, dstSnapName), driver, handle, snapshotClass); err != nil {
 		return fmt.Errorf("cloning snapshot cross-namespace: %w", err)
 	}
 
@@ -1808,20 +1910,66 @@ func (s *StepExecutor) mountISO(ctx context.Context, nc *crd.NestedCluster) erro
 	}
 
 	// Steps 4-5: give every VM an ISO PVC holding THIS ISO generation and
-	// wire the cdrom. PVC sources are immutable and KubeVirt rejects volume
-	// changes on running VMs, so: stop -> (recreate PVC from snapshot when
-	// stale) -> ensure cdrom -> leave stopped; the PowerOn phase starts it.
+	// wire the cdrom.
 	dstSnap, err := s.client.DynamicClient.Resource(volumeSnapshotGVR()).Namespace(clusterNs).
 		Get(ctx, dstSnapName, metav1.GetOptions{})
 	if err != nil {
 		return fmt.Errorf("getting destination snapshot for ISO generation tag: %w", err)
 	}
-	gen := string(dstSnap.GetUID())
+	return s.mountISOOnNodes(ctx, nc, dstSnap, handle)
+}
+
+// isoSourceSnapshot is the VolumeSnapshot of the agent ISO in the operator
+// namespace. GenerateISO deletes it once it has written a new ISO, MountISO
+// takes it, teardown deletes it.
+func isoSourceSnapshot(nc *crd.NestedCluster) string {
+	return nc.Spec.ClusterName + "-iso-block-snap"
+}
+
+// isoGenerationAnnotation records on an ISO PVC the ISO it holds: the backend
+// snapshot handle of the ISO's source snapshot. A new ISO always gets a new
+// source snapshot (GenerateISO deletes the old one), while the copy in the
+// cluster namespace can be re-made on the same handle with the same ISO.
+// Earlier versions recorded the UID of that copy instead.
+const isoGenerationAnnotation = "sos.octools.io/iso-generation"
+
+// isoPVCCurrent reports whether an ISO PVC holds the ISO being mounted: the
+// one on backend snapshot handle, shared into the cluster namespace as snap.
+// The tag decides; it is set when the PVC is created. An older tag, the UID
+// of the copy the PVC was restored from, still counts when it is snap's UID.
+// Versions up to 0.7.0 tagged with a separate update that often lost a
+// conflict, so an untagged PVC is judged by age: created no earlier than
+// snap, it can only have been restored from snap (the PVC is created once the
+// snapshot is ready, and an older snapshot of that name is deleted before a
+// new one exists).
+func isoPVCCurrent(pvc *corev1.PersistentVolumeClaim, snap *unstructured.Unstructured, handle string) bool {
+	if gen := pvc.Annotations[isoGenerationAnnotation]; gen != "" {
+		return gen == handle || gen == string(snap.GetUID())
+	}
+	created := snap.GetCreationTimestamp()
+	return !pvc.CreationTimestamp.Before(&created)
+}
+
+// mountISOOnNodes gives every node VM an ISO PVC restored from dstSnap (the
+// ISO on backend snapshot handle) and wires its cdrom. A PVC that already
+// holds this ISO is kept and its VM left alone. Otherwise PVC sources are
+// immutable and KubeVirt rejects volume changes on running VMs, so: stop ->
+// (recreate the PVC) -> ensure cdrom -> leave stopped; the PowerOn phase
+// starts it.
+func (s *StepExecutor) mountISOOnNodes(ctx context.Context, nc *crd.NestedCluster, dstSnap *unstructured.Unstructured, handle string) error {
+	log := s.logger.WithCluster(nc.Spec.ClusterName).WithComponent("installer")
+	clusterNs := nc.Spec.Namespace
+	pvcs := s.client.Clientset.CoreV1().PersistentVolumeClaims(clusterNs)
 	for _, node := range nc.Status.Nodes {
 		isoPVC := node.Name + "-iso"
 		nlog := log.WithNode(node.Name)
-		existing, err := s.client.Clientset.CoreV1().PersistentVolumeClaims(clusterNs).Get(ctx, isoPVC, metav1.GetOptions{})
-		if err == nil && existing.Annotations["sos.octools.io/iso-generation"] == gen {
+		existing, err := pvcs.Get(ctx, isoPVC, metav1.GetOptions{})
+		if err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("checking ISO PVC %s: %w", isoPVC, err)
+		}
+		found := err == nil
+		current := found && isoPVCCurrent(existing, dstSnap, handle)
+		if current && existing.DeletionTimestamp == nil {
 			nlog.Info("ISO PVC already current; skipping remount")
 			if err := s.client.AddISOToVM(ctx, clusterNs, node.Name, isoPVC); err != nil {
 				return fmt.Errorf("ensuring ISO cdrom on %s: %w", node.Name, err)
@@ -1832,42 +1980,35 @@ func (s *StepExecutor) mountISO(ctx context.Context, nc *crd.NestedCluster) erro
 		if err := s.client.SetVMPower(ctx, clusterNs, node.Name, false, 3*time.Minute); err != nil {
 			return fmt.Errorf("stopping %s for ISO mount: %w", node.Name, err)
 		}
-		if existing != nil {
+		if found && !current {
 			// BOOTINDEX TRAP (rootdisk bootindex 1, ISO bootindex 2): KubeVirt boots
 			// rootdisk (bootindex 1) BEFORE the ISO cdrom (2). A node
 			// being re-ISO'd carries a partial/failed install whose
 			// stale bootloader silently wins the boot, so the freshly
 			// patched ISO is never read and the retry re-boots the old
-			// OS forever. Wipe the boot sectors of any rootdisk that
-			// predates this ISO generation.
+			// OS forever. Wipe the boot sectors of a rootdisk whose node
+			// had an earlier ISO generation.
 			if err := s.wipeRootdiskBoot(ctx, clusterNs, node.Name, nc.Spec.ClusterName); err != nil {
 				return fmt.Errorf("wiping stale rootdisk on %s: %w", node.Name, err)
 			}
 		}
-		if err == nil {
-			if derr := s.client.Clientset.CoreV1().PersistentVolumeClaims(clusterNs).Delete(ctx, isoPVC, metav1.DeleteOptions{}); derr != nil && !apierrors.IsNotFound(derr) {
+		if found {
+			if derr := pvcs.Delete(ctx, isoPVC, metav1.DeleteOptions{}); derr != nil && !apierrors.IsNotFound(derr) {
 				return fmt.Errorf("deleting stale ISO PVC %s: %w", isoPVC, derr)
 			}
 			for i := 0; i < 60; i++ {
-				if _, gerr := s.client.Clientset.CoreV1().PersistentVolumeClaims(clusterNs).Get(ctx, isoPVC, metav1.GetOptions{}); apierrors.IsNotFound(gerr) {
+				if _, gerr := pvcs.Get(ctx, isoPVC, metav1.GetOptions{}); apierrors.IsNotFound(gerr) {
 					break
 				}
 				time.Sleep(2 * time.Second)
 			}
 		}
-		if err := s.client.CreatePVCFromSnapshot(ctx, clusterNs, isoPVC, dstSnapName,
-			nc.Spec.StorageClassName, "5Gi"); err != nil {
+		// The generation tag is part of the create request: as a separate
+		// update it lost conflicts, and an untagged PVC looked stale to the
+		// next run, which then stopped the VM and wiped its disk.
+		if err := s.client.CreatePVCFromSnapshot(ctx, clusterNs, isoPVC, dstSnap.GetName(),
+			nc.Spec.StorageClassName, "5Gi", map[string]string{isoGenerationAnnotation: handle}); err != nil {
 			return fmt.Errorf("creating ISO PVC for %s: %w", node.Name, err)
-		}
-		pvc, gerr := s.client.Clientset.CoreV1().PersistentVolumeClaims(clusterNs).Get(ctx, isoPVC, metav1.GetOptions{})
-		if gerr == nil {
-			if pvc.Annotations == nil {
-				pvc.Annotations = map[string]string{}
-			}
-			pvc.Annotations["sos.octools.io/iso-generation"] = gen
-			if _, uerr := s.client.Clientset.CoreV1().PersistentVolumeClaims(clusterNs).Update(ctx, pvc, metav1.UpdateOptions{}); uerr != nil {
-				nlog.Info("could not tag ISO PVC generation (cosmetic)", "error", uerr.Error())
-			}
 		}
 		if err := s.client.WaitForPVCBound(ctx, clusterNs, isoPVC, 3*time.Minute); err != nil {
 			return fmt.Errorf("waiting for ISO PVC %s: %w", isoPVC, err)
@@ -2408,6 +2549,29 @@ func (s *StepExecutor) waitInstallCABundle(ctx context.Context, nc *crd.NestedCl
 	return parseCABundle(sectionBetween(string(raw), "=== CA ===", "=== CA END ==="))
 }
 
+// kubeconfigCA is the CA bundle for the stored admin kubeconfig: the one the
+// wait-install Job printed (it adds the router CA), else the one the stored
+// kubeconfig already has. A PostInstall re-run after that pod is gone used to
+// rewrite the kubeconfig with the installer's CA only, dropping the router
+// CA. "" keeps the installer's.
+func (s *StepExecutor) kubeconfigCA(ctx context.Context, nc *crd.NestedCluster) string {
+	if ca := s.waitInstallCABundle(ctx, nc); ca != "" {
+		return ca
+	}
+	data, err := s.client.GetSecretData(ctx, nc.Spec.Namespace, nc.Spec.ClusterName+"-kubeconfig", "kubeconfig")
+	if err != nil {
+		return ""
+	}
+	cfg, err := clientcmd.Load(data)
+	if err != nil || len(cfg.Clusters) != 1 {
+		return ""
+	}
+	for _, c := range cfg.Clusters {
+		return parseCABundle(base64.StdEncoding.EncodeToString(c.CertificateAuthorityData))
+	}
+	return ""
+}
+
 // parseCABundle accepts only base64 that decodes to PEM CERTIFICATE blocks.
 func parseCABundle(b64 string) string {
 	b64 = strings.TrimSpace(b64)
@@ -2525,7 +2689,7 @@ func (s *StepExecutor) postInstall(ctx context.Context, nc *crd.NestedCluster) e
 	// fallback for jobs started by older images.
 	kubeconfigData, kubeadminData := s.credentialsFromInstallerState(ctx, nc)
 	if kubeconfigData != "" {
-		if ca := s.waitInstallCABundle(ctx, nc); ca != "" {
+		if ca := s.kubeconfigCA(ctx, nc); ca != "" {
 			kubeconfigData = withCABundle(kubeconfigData, ca)
 		}
 	}
@@ -2607,11 +2771,7 @@ func waitForImage(nc *crd.NestedCluster) (string, corev1.PullPolicy, []corev1.Lo
 	if nc.Status.InstallerImage == "" {
 		return "quay.io/openshift-community-tools/sos-installer-helper:4.22", corev1.PullAlways, nil
 	}
-	ps := nc.Spec.PullSecretRef.Name
-	if ps == "" {
-		ps = nc.Spec.ClusterName + "-pull-secret"
-	}
-	return nc.Status.InstallerImage, corev1.PullIfNotPresent, []corev1.LocalObjectReference{{Name: ps}}
+	return nc.Status.InstallerImage, corev1.PullIfNotPresent, []corev1.LocalObjectReference{{Name: pullSecretNameFor(nc)}}
 }
 
 // parseInstallerImage validates the `oc adm release info --image-for=installer`
@@ -2752,11 +2912,21 @@ func (s *StepExecutor) DeleteCluster(ctx context.Context, nc *crd.NestedCluster)
 
 	// Clean up snapshots (block-source snapshot lives in the operator ns and
 	// is named -iso-block-snap; the old -iso-snap name never existed)
-	snapName := nc.Spec.ClusterName + "-iso-block-snap"
-	dstSnapName := nc.Spec.ClusterName + "-iso"
+	snapName := isoSourceSnapshot(nc)
+	// With a Retain VolumeSnapshotClass the ISO's backend snapshot outlives
+	// this; nothing else would say so.
+	if handle, content, err := s.client.RetainedContent(ctx, crNs, snapName); err == nil && content != "" {
+		log.Info("the agent ISO snapshot's content is Retain: its backend snapshot stays after teardown; delete it on the storage backend if it is not wanted",
+			"content", content, "snapshotHandle", handle)
+	}
 	s.client.DeleteVolumeSnapshot(ctx, crNs, snapName)
-	s.client.DeleteVolumeSnapshot(ctx, clusterNs, dstSnapName)
-	s.client.DeleteVolumeSnapshotContent(ctx, dstSnapName+"-content")
+	// The ISO's copy in the cluster namespace and its cluster-scoped content,
+	// whatever the content is called (older installs used a fixed name):
+	// deleted and checked gone, so nothing is left behind for a later cluster
+	// with the same name.
+	if err := s.client.DeleteClonedSnapshots(ctx, clusterNs, time.Minute, nc.Spec.ClusterName+"-iso"); err != nil {
+		log.Info("ISO snapshot in the cluster namespace not fully removed (non-fatal)", "error", err.Error())
+	}
 	s.client.Clientset.CoreV1().PersistentVolumeClaims(crNs).Delete(ctx, nc.Spec.ClusterName+"-iso-block", metav1.DeleteOptions{})
 
 	// Cluster-scoped, so the namespace cascade misses it (nested storage).
@@ -2764,7 +2934,11 @@ func (s *StepExecutor) DeleteCluster(ctx context.Context, nc *crd.NestedCluster)
 		log.Info("could not delete the CSI pv-reader binding (non-fatal)", "error", err.Error())
 	}
 
-	s.client.DeleteCUDN(ctx, nc.Spec.ClusterName)
+	// Only our own (labelled) cUDN is deleted; a same-named network that isn't
+	// ours is left in place.
+	if err := s.client.DeleteCUDN(ctx, nc.Spec.ClusterName); err != nil {
+		log.Info("cUDN not deleted (non-fatal)", "error", err.Error())
+	}
 	// Only delete the namespace if this cluster created it. A namespace that
 	// existed before (or belongs to another cluster) is left alone: deleting
 	// spec.namespace unconditionally could wipe any namespace named in a CR.

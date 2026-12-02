@@ -34,8 +34,10 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer cancel()
 
-	if err := k8s.EnsureSelfRBAC(ctx, client); err != nil {
-		logger.Info("supplemental RBAC not provisioned (ISO mount / endpoint exposure may degrade)", "error", err.Error())
+	// Older orchestrators granted themselves a redundant supplemental
+	// ClusterRole/Binding at start; remove it (best effort).
+	if err := k8s.RemoveLegacySupplementalRBAC(ctx, client); err != nil {
+		logger.Info("could not remove the legacy supplemental RBAC; delete it by hand (docs/uninstall.md)", "error", err.Error())
 	}
 
 	engine := orchestrator.NewEngine(client, logger)
@@ -71,6 +73,9 @@ func main() {
 		Client:    kc,
 		Policy:    policy,
 		Logger:    authLog,
+		// Name the caller in the auth log lines (a TokenReview per new token,
+		// cached; needs tokenreviews create in deploy/install.yaml).
+		IdentifyUsers: true,
 	}, table)
 	if err != nil {
 		logger.Error("permission table", "error", err.Error())

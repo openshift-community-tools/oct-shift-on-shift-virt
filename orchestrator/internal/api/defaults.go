@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 	"strings"
 
@@ -111,6 +110,14 @@ func (s *Server) previewQuickCluster(w http.ResponseWriter, r *http.Request) {
 	if m := r.URL.Query().Get("master"); m != "" {
 		s.applyMasterToPlan(r.Context(), &plan, m)
 	}
+	// Create refuses (409) a name whose network exists and isn't this
+	// cluster's; say so before the user clicks. Not for a cluster that exists
+	// (the plan says so already, and the network is that cluster's own).
+	if existing, err := s.existingCluster(r.Context(), plan.Spec.ClusterName); err == nil && existing == nil {
+		if _, err := s.cudnConflict(r.Context(), plan.Spec.ClusterName, plan.Spec.Namespace); err != nil {
+			plan.Problems = append(plan.Problems, err.Error())
+		}
+	}
 	s.writeJSON(w, http.StatusOK, plan)
 }
 
@@ -122,7 +129,10 @@ func (s *Server) createQuickCluster(w http.ResponseWriter, r *http.Request) {
 		ClusterName string `json:"clusterName"`
 		crd.QuickOverrides
 	}
-	body, _ := io.ReadAll(io.LimitReader(r.Body, 4096))
+	body, ok := s.readBody(w, r)
+	if !ok {
+		return
+	}
 	if len(body) > 0 {
 		if err := json.Unmarshal(body, &req); err != nil {
 			s.writeError(w, http.StatusBadRequest, "invalid request body")
@@ -150,5 +160,5 @@ func (s *Server) createQuickCluster(w http.ResponseWriter, r *http.Request) {
 	}
 	s.logger.Info("quick cluster created", "cluster", plan.Spec.ClusterName,
 		"api", plan.Spec.ExternalAccess.APIIP, "ingress", plan.Spec.ExternalAccess.IngressIP, "pool", plan.Spec.ExternalAccess.IPPool)
-	s.writeJSON(w, http.StatusCreated, created.Object)
+	s.writeJSON(w, http.StatusCreated, redactSpec(created))
 }

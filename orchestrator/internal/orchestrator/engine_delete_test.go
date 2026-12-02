@@ -2,13 +2,21 @@ package orchestrator
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 
 	"github.com/OOsemka/oct-shift-on-shift-virt/orchestrator/internal/crd"
+	"github.com/OOsemka/oct-shift-on-shift-virt/orchestrator/internal/k8s"
+	"github.com/OOsemka/oct-shift-on-shift-virt/orchestrator/internal/logging"
 )
 
 // fakeRuns records reconciles: installs block until cancelled, teardowns
@@ -134,4 +142,138 @@ func TestCancelReconcileExactKey(t *testing.T) {
 	if _, ok := e.running["ns/xdemo"]; !ok {
 		t.Fatal("ns/xdemo was removed")
 	}
+}
+
+// A successful delete used to log "ERROR removing cleanup finalizer failed
+// ... context canceled": the other reconcile of the same deletion released
+// the finalizer first, and the object's Deleted event cancelled this one.
+// Such errors are checked with a fresh read: gone (or no finalizer) is the
+// normal end; still holding it (a shutdown) is reported as possibly released.
+func TestFinalizerReleaseRace(t *testing.T) {
+	live := context.Background()
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	notFound := apierrors.NewNotFound(schema.GroupResource{Group: crd.Group, Resource: crd.Resource}, "lab")
+	for _, tc := range []struct {
+		desc string
+		ctx  context.Context
+		err  error
+		want bool
+	}{
+		{"object gone", live, notFound, true},
+		{"reconcile cancelled", cancelled, fmt.Errorf("patch: %w", context.Canceled), true},
+		{"a real failure", live, apierrors.NewForbidden(schema.GroupResource{Resource: "nestedclusters"}, "lab", fmt.Errorf("no")), false},
+	} {
+		if got := releaseRace(tc.ctx, tc.err); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.desc, got, tc.want)
+		}
+	}
+
+	nc := cluster(crd.PhaseDeleting, true)
+	for _, tc := range []struct {
+		desc       string
+		finalizers []interface{}
+		present    bool
+		want       bool
+	}{
+		{"gone", nil, false, true},
+		{"finalizer released", []interface{}{"other"}, true, true},
+		{"still held (shutting down)", []interface{}{cleanupFinalizer}, true, false},
+	} {
+		var objs []runtime.Object
+		if tc.present {
+			objs = append(objs, &unstructured.Unstructured{Object: map[string]interface{}{
+				"apiVersion": crd.Group + "/" + crd.Version, "kind": crd.Kind,
+				"metadata": map[string]interface{}{"name": nc.Name, "namespace": nc.Namespace, "finalizers": tc.finalizers},
+			}})
+		}
+		dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
+			map[schema.GroupVersionResource]string{nestedClusterGVR: "NestedClusterList"}, objs...)
+		e := &Engine{client: &k8s.Client{DynamicClient: dyn}}
+		// The reconcile's own context is cancelled: the read must still happen.
+		if got := e.finalizerGone(cancelled, nc); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.desc, got, tc.want)
+		}
+	}
+}
+
+// The 2-minute resync re-drives a deletion only when it is stranded. While
+// its teardown runs in this process it is left alone: it used to log
+// "re-driving a stranded deletion" every two minutes of a normal teardown.
+func TestResyncLeavesRunningTeardownAlone(t *testing.T) {
+	f := &fakeRuns{}
+	e := newTestEngine(f)
+	e.logger = logging.New()
+	ctx := context.Background()
+	key := "oct-shift-on-shift-virt/demo"
+
+	e.running[key] = &reconcileRun{cancel: func() {}, teardown: true}
+	e.deleting[key] = true
+	if e.redriveDeletion(ctx, cluster(crd.PhaseDeleting, true)) {
+		t.Error("a running teardown was re-driven")
+	}
+	if td, _ := f.counts(); td != 0 || !e.deleting[key] {
+		t.Errorf("teardowns %d, deleting mark %v; want 0 and kept", td, e.deleting[key])
+	}
+
+	// Stranded: nothing runs it (and a stale mark is left). Re-driven.
+	delete(e.running, key)
+	if !e.redriveDeletion(ctx, cluster(crd.PhaseDeleting, true)) {
+		t.Error("a stranded deletion was not re-driven")
+	}
+	waitFor(t, "teardown of the stranded deletion", func() bool { td, _ := f.counts(); return td == 1 })
+
+	// An install still running on a deleted object is stranded too: it is
+	// cancelled and the teardown starts.
+	e.handleClusterEvent(ctx, cluster(crd.PhaseCreateNamespace, false))
+	waitFor(t, "install running", func() bool {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		run, ok := e.running[key]
+		return ok && !run.teardown
+	})
+	if !e.redriveDeletion(ctx, cluster(crd.PhaseDeleting, true)) {
+		t.Error("a deletion with only an install running was not re-driven")
+	}
+	waitFor(t, "install cancelled, teardown run", func() bool { td, c := f.counts(); return td == 2 && c == 1 })
+}
+
+// A cancelled teardown that ends late must not clear the deleting mark of a
+// newer teardown of the same key: the next deletion event would then start a
+// second one.
+func TestLateTeardownKeepsNewerTeardownMark(t *testing.T) {
+	release := map[int]chan struct{}{1: make(chan struct{}), 2: make(chan struct{})}
+	var mu sync.Mutex
+	calls, ended := 0, 0
+	e := &Engine{running: map[string]*reconcileRun{}, deleting: map[string]bool{}}
+	e.reconcileFn = func(ctx context.Context, nc *crd.NestedCluster) {
+		mu.Lock()
+		calls++
+		ch := release[calls]
+		mu.Unlock()
+		<-ch
+		mu.Lock()
+		ended++
+		mu.Unlock()
+	}
+	ctx := context.Background()
+	key := "oct-shift-on-shift-virt/demo"
+
+	e.deleting[key] = true
+	e.startReconcile(ctx, cluster(crd.PhaseDeleting, true)) // first teardown
+	waitFor(t, "first teardown running", func() bool { mu.Lock(); defer mu.Unlock(); return calls == 1 })
+	e.cancelReconcile(key) // its object went away
+	if !e.startReconcile(ctx, cluster(crd.PhaseDeleting, true)) {
+		t.Fatal("the newer teardown did not start")
+	}
+	close(release[1]) // the cancelled one ends late
+	waitFor(t, "first teardown to end", func() bool { mu.Lock(); defer mu.Unlock(); return ended == 1 })
+	e.mu.Lock()
+	marked := e.deleting[key]
+	e.mu.Unlock()
+	if !marked {
+		t.Error("the late teardown cleared the newer teardown's deleting mark")
+	}
+	close(release[2])
+	waitFor(t, "engine idle", func() bool { return e.idle(key) })
 }

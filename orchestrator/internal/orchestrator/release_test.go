@@ -25,9 +25,11 @@ func TestWaitForImage(t *testing.T) {
 		t.Errorf("release image: %s %s %v", img, pull, secrets)
 	}
 
+	// spec.pullSecretRef names the source in the operator namespace;
+	// CreateSecrets copies it into the cluster's own c1-pull-secret.
 	nc.Spec.PullSecretRef.Name = "custom"
-	if _, _, secrets = waitForImage(nc); secrets[0].Name != "custom" {
-		t.Errorf("pull secret ref ignored: %v", secrets)
+	if _, _, secrets = waitForImage(nc); secrets[0].Name != "c1-pull-secret" {
+		t.Errorf("want the cluster's own pull secret, got %v", secrets)
 	}
 }
 

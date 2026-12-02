@@ -2,11 +2,15 @@ package k8s
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
+	"k8s.io/client-go/rest"
 )
 
 func (c *Client) CreatePullSecret(ctx context.Context, namespace, name, pullSecretJSON string) error {
@@ -76,7 +80,35 @@ func (c *Client) CreateOpaqueSecret(ctx context.Context, namespace, name string,
 }
 
 func (c *Client) GetSecretData(ctx context.Context, namespace, name, key string) ([]byte, error) {
-	secret, err := c.Clientset.CoreV1().Secrets(namespace).Get(ctx, name, metav1.GetOptions{})
+	return getSecretData(ctx, c.Clientset.CoreV1(), namespace, name, key)
+}
+
+// ErrNoUserToken: a read meant to run as the caller has no caller token. It
+// never falls back to the orchestrator's ServiceAccount.
+var ErrNoUserToken = stderrors.New("no user token for a request made as the caller")
+
+// GetSecretDataAsUser reads one key of a Secret with the caller's own token,
+// so the API server applies the caller's RBAC, whatever the auth mode. Only the
+// server address and CA come from the orchestrator's config, never its
+// credentials.
+func (c *Client) GetSecretDataAsUser(ctx context.Context, token, namespace, name, key string) ([]byte, error) {
+	if strings.TrimSpace(token) == "" {
+		return nil, ErrNoUserToken
+	}
+	if c.RestConfig == nil {
+		return nil, stderrors.New("no API server config")
+	}
+	cfg := rest.AnonymousClientConfig(c.RestConfig)
+	cfg.BearerToken = token
+	cs, err := corev1client.NewForConfig(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("client for the caller: %w", err)
+	}
+	return getSecretData(ctx, cs, namespace, name, key)
+}
+
+func getSecretData(ctx context.Context, secrets corev1client.SecretsGetter, namespace, name, key string) ([]byte, error) {
+	secret, err := secrets.Secrets(namespace).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("getting secret %s/%s: %w", namespace, name, err)
 	}

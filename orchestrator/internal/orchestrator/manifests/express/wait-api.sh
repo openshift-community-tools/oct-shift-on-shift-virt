@@ -29,12 +29,17 @@ poll 1200 settled || fatal "cluster operators of the clone did not become availa
 # The nodes keep asking for certificates for a few minutes after boot; wait
 # until the API server can reach every kubelet (client and serving
 # certificates in place) before anything else changes the cluster.
+# 30 minutes: on a clone of an older master the API server rejects every
+# kubelet's serving certificate ("certificate signed by unknown authority")
+# with no request left to approve, until the cluster has caught up by itself.
+# With a 9-day-old master that took about 17 minutes, past the 15 allowed
+# before.
 kubelets_ok() {
   approve_csrs
   local n
   for n in $NODES; do [ "$($N get --raw "/api/v1/nodes/$n/proxy/healthz" 2>/dev/null)" = ok ] || return 1; done
 }
-poll 900 kubelets_ok || fatal "the kubelets of the clone did not get working certificates within 15 minutes"
+poll 1800 kubelets_ok || fatal "the kubelets of the clone did not get working certificates within 30 minutes"
 echo "OK all kubelets reachable"
 # Refresh master: keep approving for a while so the certificate rotations
 # that follow the first ones finish before the snapshots are taken.

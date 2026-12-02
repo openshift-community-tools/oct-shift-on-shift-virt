@@ -4,6 +4,8 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -149,5 +151,32 @@ func TestExpressScriptsEmbedded(t *testing.T) {
 		if strings.Contains(expressFinishScript+expressSanitizeScript, bad) {
 			t.Errorf("Express scripts must not touch %s", bad)
 		}
+	}
+}
+
+// The wait-api.sh Job deadlines must outlast the script's own waits, so its
+// FATAL message, not the deadline, says what timed out: the waits before the
+// refresh-only block for a clone, all of them plus SETTLE_SECONDS (300) for
+// a refresh.
+func TestExpressDeadlinesOutlastWaitAPI(t *testing.T) {
+	waits := regexp.MustCompile(`(?:SECONDS \+ |poll )(\d+)`)
+	sum := func(s string) (d time.Duration) {
+		for _, m := range waits.FindAllStringSubmatch(s, -1) {
+			n, _ := strconv.Atoi(m[1])
+			d += time.Duration(n) * time.Second
+		}
+		return d
+	}
+	i := strings.Index(expressWaitAPIScript, `if [ "${SETTLE_SECONDS:-0}" -gt 0 ]`)
+	if i < 0 {
+		t.Fatal("refresh-only block not found in wait-api.sh")
+	}
+	clone := sum(expressWaitAPIScript[:i])
+	refresh := clone + sum(expressWaitAPIScript[i:]) + 300*time.Second
+	if clone < 60*time.Minute || expressWaitDeadline <= clone || expressWaitDeadline > clone+10*time.Minute {
+		t.Errorf("clone: script waits %v, Job deadline %v", clone, expressWaitDeadline)
+	}
+	if expressRefreshDeadline <= refresh || expressRefreshDeadline > refresh+10*time.Minute {
+		t.Errorf("refresh: script waits %v, Job deadline %v", refresh, expressRefreshDeadline)
 	}
 }

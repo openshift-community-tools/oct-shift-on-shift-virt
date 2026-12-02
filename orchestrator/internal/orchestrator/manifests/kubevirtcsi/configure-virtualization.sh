@@ -4,8 +4,18 @@
 # Env: VIP DOMAIN INFRA_VSC(optional) NESTED_CPS(JSON claimPropertySets). Mounts: /nested/kubeconfig, /m.
 . /m/lib.sh
 
-$N apply -f /m/cnv.yaml >/dev/null
-echo "OK OpenShift Virtualization subscription created"
+# Created once, with the defaults (channel stable, Automatic approval). A
+# re-run keeps an existing Subscription as it is: `oc apply` reset its channel
+# and installPlanApproval, so an admin's Manual approval was undone and a
+# held-back upgrade installed.
+sub=$($N get subscription kubevirt-hyperconverged -n openshift-cnv --ignore-not-found -o name) ||
+  fatal "cannot read the OpenShift Virtualization subscription"
+if [ -n "$sub" ]; then
+  echo "OK OpenShift Virtualization subscription exists (channel and approval kept)"
+else
+  $N apply -f /m/cnv.yaml >/dev/null
+  echo "OK OpenShift Virtualization subscription created"
+fi
 
 csv_ok() {
   local csv
@@ -29,14 +39,27 @@ echo "OK HyperConverged available"
 # CDI ships no profile defaults for csi.kubevirt.io (upstream CDI#4323).
 poll 300 $N get storageprofile kubevirt-csi || fatal "StorageProfile kubevirt-csi never appeared"
 # NESTED_CPS comes from the host profile of the infra class (finding F25):
-# RWX Block only when the host class supports it, RWO always.
-patch=$(python3 -c 'import json,os
+# RWX Block only when the host class supports it, RWO always. Set once: a
+# re-run keeps claimPropertySets that are there (an admin may have changed
+# them), and likewise the default virtualization class annotation (an admin
+# may have set it to false to make another class the default).
+cps=$($N get storageprofile kubevirt-csi -o jsonpath='{.spec.claimPropertySets}') || fatal "cannot read StorageProfile kubevirt-csi"
+if [ -z "$cps" ]; then
+  patch=$(python3 -c 'import json,os
 spec={"claimPropertySets": json.loads(os.environ["NESTED_CPS"])}
 if not os.environ.get("INFRA_VSC"): spec["cloneStrategy"]="copy"
 print(json.dumps({"spec": spec}))')
-$N patch storageprofile kubevirt-csi --type=merge -p "$patch" >/dev/null
-$N annotate storageclass kubevirt-csi --overwrite storageclass.kubevirt.io/is-default-virt-class=true >/dev/null
-echo "OK StorageProfile kubevirt-csi set to $NESTED_CPS; kubevirt-csi is the default virtualization class"
+  $N patch storageprofile kubevirt-csi --type=merge -p "$patch" >/dev/null
+  echo "OK StorageProfile kubevirt-csi set to $NESTED_CPS"
+else
+  echo "OK StorageProfile kubevirt-csi keeps its claimPropertySets"
+fi
+virt=$($N get storageclass kubevirt-csi -o jsonpath='{.metadata.annotations.storageclass\.kubevirt\.io/is-default-virt-class}') ||
+  fatal "cannot read StorageClass kubevirt-csi"
+if [ -z "$virt" ]; then
+  $N annotate storageclass kubevirt-csi storageclass.kubevirt.io/is-default-virt-class=true >/dev/null
+  echo "OK kubevirt-csi is the default virtualization class"
+fi
 # OpenShift Virtualization installs without hardware virtualization but its VMs
 # cannot start, so VirtualizationReady waits for /dev/kvm on a nested node
 # (virt-handler advertises devices.kubevirt.io/kvm once it runs). Without it

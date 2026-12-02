@@ -66,7 +66,7 @@ func (s *StepExecutor) deployBastionEarly(ctx context.Context, nc *crd.NestedClu
 	}
 
 	pubKey := ""
-	if b, err := s.client.GetSecretData(ctx, clusterNs, nc.Spec.ClusterName+"-ssh-key", "ssh-publickey"); err == nil {
+	if b, err := s.client.GetSecretData(ctx, clusterNs, sshSecretNameFor(nc), "ssh-publickey"); err == nil {
 		pubKey = strings.TrimSpace(string(b))
 	}
 
@@ -186,10 +186,7 @@ func (s *StepExecutor) configureBastionDNS(ctx context.Context, nc *crd.NestedCl
 		}
 	}
 
-	sshSecretName := nc.Spec.SSHKeyRef.Name
-	if sshSecretName == "" {
-		sshSecretName = nc.Spec.ClusterName + "-ssh-key"
-	}
+	sshSecretName := sshSecretNameFor(nc)
 	jobName := nc.Spec.ClusterName + "-bastion-dns"
 	backoff := int32(4)
 	deadline := int64(900)
@@ -611,6 +608,7 @@ func (s *StepExecutor) bastionDesktopCreds(ctx context.Context, nc *crd.NestedCl
 	secretName := nc.Spec.ClusterName + "-bastion-password"
 
 	if existing, err := s.client.GetSecretData(ctx, nc.Spec.Namespace, secretName, "password"); err == nil && len(existing) > 0 {
+		s.clearBastionPassword(ctx, nc) // a restart after storing it
 		return user, nil
 	}
 	pw := strings.TrimSpace(nc.Spec.Bastion.Password)
@@ -632,16 +630,25 @@ func (s *StepExecutor) bastionDesktopCreds(ctx context.Context, nc *crd.NestedCl
 	s.logger.WithCluster(nc.Spec.ClusterName).WithComponent("bastion").
 		Info("bastion desktop credentials stored", "secret", secretName, "user", user, "generated", generated)
 
-	if nc.Spec.Bastion.Password != "" {
-		patch := []byte(`{"spec":{"bastion":{"password":""}}}`)
-		if _, err := s.client.DynamicClient.Resource(nestedClusterGVR).Namespace(nc.Namespace).
-			Patch(ctx, nc.Name, types.MergePatchType, patch, metav1.PatchOptions{}); err != nil {
-			s.logger.WithCluster(nc.Spec.ClusterName).WithComponent("bastion").
-				Info("could not clear the password from the CR (it is already in a Secret)", "error", err.Error())
-		}
-		nc.Spec.Bastion.Password = ""
-	}
+	s.clearBastionPassword(ctx, nc)
 	return user, nil
+}
+
+// clearBastionPassword removes spec.bastion.password (and the last-applied
+// annotation, which holds it too for a cluster created with `oc apply`) once
+// the password is in its Secret.
+func (s *StepExecutor) clearBastionPassword(ctx context.Context, nc *crd.NestedCluster) {
+	if nc.Spec.Bastion.Password == "" {
+		return
+	}
+	patch := clearSpecPatch(map[string]interface{}{"bastion": map[string]interface{}{"password": ""}})
+	if _, err := s.client.DynamicClient.Resource(nestedClusterGVR).Namespace(nc.Namespace).
+		Patch(ctx, nc.Name, types.MergePatchType, patch, metav1.PatchOptions{}); err != nil {
+		s.logger.WithCluster(nc.Spec.ClusterName).WithComponent("bastion").
+			Info("could not clear the password from the CR (it is already in a Secret)", "error", err.Error())
+		return
+	}
+	nc.Spec.Bastion.Password = ""
 }
 
 func boolPtr(b bool) *bool { return &b }

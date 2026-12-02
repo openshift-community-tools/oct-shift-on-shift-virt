@@ -10,6 +10,8 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
@@ -19,6 +21,11 @@ var cudnGVR = schema.GroupVersionResource{
 	Resource: "clusteruserdefinednetworks",
 }
 
+// CreateCUDN creates the cluster's primary Layer2 network, named after the
+// cluster and labelled NamespaceOwnerLabel=<name>. An existing CUDN with that
+// name is reused only if it is the cluster's own (a resume after a restart,
+// see CUDNProblem); anything else is refused, because teardown deletes the
+// cluster's CUDN.
 func (c *Client) CreateCUDN(ctx context.Context, name, namespace, subnet, apiVIP, ingressVIP string) error {
 	// Exclude VIP IPs from IPAM so DHCP doesn't assign them to node pods
 	excludeSubnets := []interface{}{}
@@ -47,7 +54,7 @@ func (c *Client) CreateCUDN(ctx context.Context, name, namespace, subnet, apiVIP
 			"metadata": map[string]interface{}{
 				"name": name,
 				"labels": map[string]interface{}{
-					"oct-shift-on-shift-virt/cluster": name,
+					NamespaceOwnerLabel: name,
 				},
 			},
 			"spec": map[string]interface{}{
@@ -70,12 +77,82 @@ func (c *Client) CreateCUDN(ctx context.Context, name, namespace, subnet, apiVIP
 
 	_, err := c.DynamicClient.Resource(cudnGVR).Create(ctx, cudn, metav1.CreateOptions{})
 	if errors.IsAlreadyExists(err) {
-		return nil
+		existing, gerr := c.GetCUDN(ctx, name)
+		if gerr != nil {
+			return fmt.Errorf("checking existing CUDN %s: %w", name, gerr)
+		}
+		return CUDNProblem(existing, name, namespace)
 	}
 	if err != nil {
 		return fmt.Errorf("creating CUDN %s: %w", name, err)
 	}
 	return nil
+}
+
+// GetCUDN returns the ClusterUserDefinedNetwork with that name.
+func (c *Client) GetCUDN(ctx context.Context, name string) (*unstructured.Unstructured, error) {
+	return c.DynamicClient.Resource(cudnGVR).Get(ctx, name, metav1.GetOptions{})
+}
+
+// CUDNProblem says why an existing ClusterUserDefinedNetwork named like the
+// cluster cannot be the network of the cluster in namespace, or returns nil
+// when it is (a resume after a restart). It must carry the cluster's label,
+// not be terminating (it would vanish under the new cluster), and select the
+// namespace (otherwise the cluster's VMs get no primary network).
+func CUDNProblem(existing *unstructured.Unstructured, name, namespace string) error {
+	owner := existing.GetLabels()[NamespaceOwnerLabel]
+	switch {
+	case owner == "":
+		return fmt.Errorf("a network (ClusterUserDefinedNetwork) named %s already exists and isn't managed by Shift-on-Shift; choose another cluster name", name)
+	case owner != name:
+		return fmt.Errorf("a network (ClusterUserDefinedNetwork) named %s already exists and belongs to nested cluster %s; choose another cluster name", name, owner)
+	case existing.GetDeletionTimestamp() != nil:
+		return fmt.Errorf("the network (ClusterUserDefinedNetwork) %s of an earlier nested cluster %s is still being deleted; wait until it is gone or choose another cluster name", name, owner)
+	case !cudnSelects(existing, namespace):
+		return fmt.Errorf("the network (ClusterUserDefinedNetwork) %s of an earlier nested cluster %s is for namespace %s, not %s; delete it if that cluster is gone, or choose another cluster name",
+			name, owner, cudnNamespaces(existing), namespace)
+	}
+	return nil
+}
+
+// cudnNamespaces names the namespaces a CUDN made by CreateCUDN selects.
+func cudnNamespaces(cudn *unstructured.Unstructured) string {
+	exprs, _, _ := unstructured.NestedSlice(cudn.Object, "spec", "namespaceSelector", "matchExpressions")
+	var names []string
+	for _, e := range exprs {
+		m, _ := e.(map[string]interface{})
+		if m["key"] != "kubernetes.io/metadata.name" {
+			continue
+		}
+		values, _ := m["values"].([]interface{})
+		for _, v := range values {
+			if s, ok := v.(string); ok {
+				names = append(names, s)
+			}
+		}
+	}
+	if len(names) == 0 {
+		return "(another selector)"
+	}
+	return strings.Join(names, ",")
+}
+
+// cudnSelects reports whether the CUDN's namespaceSelector selects namespace
+// (by its kubernetes.io/metadata.name label, which is what CreateCUDN uses).
+func cudnSelects(cudn *unstructured.Unstructured, namespace string) bool {
+	raw, found, err := unstructured.NestedMap(cudn.Object, "spec", "namespaceSelector")
+	if err != nil || !found {
+		return false
+	}
+	var ls metav1.LabelSelector
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(raw, &ls); err != nil {
+		return false
+	}
+	sel, err := metav1.LabelSelectorAsSelector(&ls)
+	if err != nil {
+		return false
+	}
+	return sel.Matches(labels.Set{"kubernetes.io/metadata.name": namespace})
 }
 
 var nadGVR = schema.GroupVersionResource{
@@ -125,8 +202,22 @@ func (c *Client) CopyNAD(ctx context.Context, srcNamespace, srcName, dstNamespac
 	return nil
 }
 
+// DeleteCUDN deletes the cluster's CUDN, but only if it carries the cluster's
+// label (CreateCUDN never adopts one that does not). A CUDN with the same name
+// that is not ours is left in place and reported as an error.
 func (c *Client) DeleteCUDN(ctx context.Context, name string) error {
-	err := c.DynamicClient.Resource(cudnGVR).Delete(ctx, name, metav1.DeleteOptions{})
+	existing, err := c.DynamicClient.Resource(cudnGVR).Get(ctx, name, metav1.GetOptions{})
+	if errors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("checking CUDN %s before deletion: %w", name, err)
+	}
+	if !NamespaceOwnedBy(existing.GetLabels(), name) {
+		return fmt.Errorf("ClusterUserDefinedNetwork %s isn't managed by Shift-on-Shift (no %s=%s label); leaving it in place", name, NamespaceOwnerLabel, name)
+	}
+	uid := existing.GetUID()
+	err = c.DynamicClient.Resource(cudnGVR).Delete(ctx, name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}})
 	if errors.IsNotFound(err) {
 		return nil
 	}

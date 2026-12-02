@@ -13,7 +13,9 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/wait"
 )
 
 // sshHelperImage is a tiny image (centos stream9 + openssh-clients) used to
@@ -131,9 +133,17 @@ func (s *StepExecutor) configureNodes(ctx context.Context, nc *crd.NestedCluster
 	// replayed the phases against an installed cluster.)
 	//
 	// The kubeconfig Secret is the unambiguous signal: only PostInstall
-	// creates it. node-guard is still ensured, because its repair loop is
-	// what keeps the resolver pinned for the life of the cluster.
-	if kc, kerr := s.client.GetSecretData(ctx, clusterNs, nc.Spec.ClusterName+"-kubeconfig", "kubeconfig"); kerr == nil && len(kc) > 0 {
+	// creates it. The engine skips this phase on an installed cluster
+	// (installOnlyPhase), so a re-run no longer refreshes node-guard: the
+	// Deployment made during the install keeps running (its repair loop keeps
+	// the resolver pinned for the life of the cluster), and to change it
+	// means editing that Deployment. This check stays as a second line, and
+	// still ensures node-guard if this phase is ever called directly.
+	installed, err := s.clusterInstalled(ctx, nc)
+	if err != nil {
+		return err
+	}
+	if installed {
 		log.Info("cluster is already installed (kubeconfig secret present); skipping node configuration and ensuring node-guard only")
 		setNodeLifecycle(nc, "Disk", "Installed")
 		s.updateCRStatus(ctx, nc)
@@ -715,14 +725,54 @@ getent hosts "api.$DOMAIN" || true
 exit 1
 `
 
-// sshSecretNameFor resolves the per-cluster SSH secret, honouring an explicit
-// ref when the CR carries one.
+// sshSecretNameFor is the cluster's SSH key Secret in its namespace, which
+// CreateSecrets always writes. spec.sshKeyRef is not used: the cluster
+// namespace is new, so it can name no Secret there, and what CreateSecrets
+// sets in memory is lost on an orchestrator restart.
 func sshSecretNameFor(nc *crd.NestedCluster) string {
-	if nc.Spec.SSHKeyRef.Name != "" {
-		return nc.Spec.SSHKeyRef.Name
-	}
 	return nc.Spec.ClusterName + "-ssh-key"
 }
+
+// clusterInstalled reports whether this cluster is installed: its kubeconfig
+// Secret exists. Only PostInstall creates it, so a requeue or a re-run phase
+// does not reset it. Phases that must never run on a live cluster skip on
+// it, so it fails closed: a read error other than NotFound (retried for about
+// 30 seconds, installedCheckBackoff) is returned, not taken for "not
+// installed", and so is a Secret with an empty kubeconfig key. A Secret older
+// than the NestedCluster was left by an earlier cluster in this namespace; it
+// is an error too, instead of skipping phases of a cluster that is not installed,
+// unless this cluster's PostInstall recorded it (status.kubeconfigSecretRef:
+// it then overwrote the leftover, which keeps its creation time).
+func (s *StepExecutor) clusterInstalled(ctx context.Context, nc *crd.NestedCluster) (bool, error) {
+	name := nc.Spec.ClusterName + "-kubeconfig"
+	var sec *corev1.Secret
+	var err error
+	werr := wait.ExponentialBackoffWithContext(ctx, installedCheckBackoff, func(ctx context.Context) (bool, error) {
+		sec, err = s.client.Clientset.CoreV1().Secrets(nc.Spec.Namespace).Get(ctx, name, metav1.GetOptions{})
+		return err == nil || apierrors.IsNotFound(err), nil
+	})
+	if err == nil && werr != nil { // cancelled before the first read
+		err = werr
+	}
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("checking whether the cluster is installed (Secret %s/%s): %w", nc.Spec.Namespace, name, err)
+	}
+	if len(sec.Data["kubeconfig"]) == 0 {
+		return false, fmt.Errorf("the kubeconfig Secret %s/%s has no kubeconfig, so it is unknown whether the cluster is installed: if it is, re-run PostInstall (it rewrites the Secret); if not, delete the Secret, then re-run the phase", nc.Spec.Namespace, name)
+	}
+	if sec.CreationTimestamp.Before(&nc.CreationTimestamp) && nc.Status.KubeconfigRef != name {
+		return false, fmt.Errorf("the kubeconfig Secret %s/%s is older than this NestedCluster and this cluster never stored it, so an earlier cluster left it: delete it, then re-run the phase", nc.Spec.Namespace, name)
+	}
+	return true, nil
+}
+
+// installedCheckBackoff is how long clusterInstalled retries a failed read:
+// 8 attempts, 0.25 s doubling, about 30 s in all, so a short API outage does
+// not fail an install phase (it runs before six of them). Tests shorten it.
+var installedCheckBackoff = wait.Backoff{Duration: 250 * time.Millisecond, Factor: 2, Steps: 8}
 
 // configureNodesGuardDoc records the signal the skip is keyed on, so a test
 // can assert it stays the kubeconfig Secret (created only by PostInstall)

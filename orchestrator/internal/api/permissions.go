@@ -43,7 +43,8 @@ func (s *Server) checksFor(pattern string) (checks []auth.Check, public bool, er
 		return []auth.Check{get}, false, nil
 	case "GET /api/v1/clusters/{name}/kubeconfig", "GET /api/v1/clusters/{name}/kubeadmin":
 		// Admin credentials of the nested cluster: only for someone who could read the
-		// Secrets that hold them.
+		// Secrets that hold them. Sensitive (sensitiveRoutes), so the kit enforces this
+		// in audit mode too, and the handler reads them with the caller's own token.
 		return []auth.Check{get, {Verb: "get", Resource: "secrets", Namespace: s.clusterSecretsNamespace}}, false, nil
 	case "POST /api/v1/clusters", "POST /api/v1/quick-clusters":
 		// Creating a cluster makes the orchestrator create a new namespace, VMs and
@@ -66,6 +67,16 @@ func (s *Server) checksFor(pattern string) (checks []auth.Check, public bool, er
 	return nil, false, fmt.Errorf("no permission rule for route %q", pattern)
 }
 
+// sensitiveRoutes hand out a nested cluster's admin credentials. The kit enforces
+// their checks in every mode, audit included, like writes; the handlers also read
+// the Secrets with the caller's own token (readCredential). The logs route is not
+// here: it returns status.phaseHistory, which anyone who may get the NestedCluster
+// can read anyway (GET /clusters/{name} returns it too).
+var sensitiveRoutes = map[string]bool{
+	"GET /api/v1/clusters/{name}/kubeconfig": true,
+	"GET /api/v1/clusters/{name}/kubeadmin":  true,
+}
+
 // AuthRoutes is Routes with their permission checks, for auth.New. A route without a
 // rule is an error, so a new route can't ship unchecked.
 func (s *Server) AuthRoutes() ([]auth.Route, error) {
@@ -75,7 +86,8 @@ func (s *Server) AuthRoutes() ([]auth.Route, error) {
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, auth.Route{Pattern: rt.Pattern, Checks: checks, Public: public, Handler: rt.Handler})
+		out = append(out, auth.Route{Pattern: rt.Pattern, Checks: checks, Public: public,
+			Sensitive: sensitiveRoutes[rt.Pattern], Handler: rt.Handler})
 	}
 	return out, nil
 }

@@ -36,3 +36,18 @@ func TestGenerateSSHKeyPairMatchesSSHKeygen(t *testing.T) {
 	}
 	t.Logf("OK: %s %.30s... (%d byte private PEM)", ours[0], ours[1], len(priv))
 }
+
+// The public key derived from a private key is the one generated with it.
+func TestAuthorizedKeyFromPrivate(t *testing.T) {
+	priv, pub, err := GenerateSSHKeyPair("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := AuthorizedKeyFromPrivate(priv)
+	if err != nil || got != string(pub) {
+		t.Fatalf("got %q, %v; want %q", got, err, pub)
+	}
+	if _, err := AuthorizedKeyFromPrivate([]byte("not a key")); err == nil {
+		t.Fatal("a non-key must be refused")
+	}
+}

@@ -1,14 +1,22 @@
 package orchestrator
 
 import (
+	"context"
 	"reflect"
 	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/OOsemka/oct-shift-on-shift-virt/orchestrator/internal/crd"
+	"github.com/OOsemka/oct-shift-on-shift-virt/orchestrator/internal/k8s"
+	"github.com/OOsemka/oct-shift-on-shift-virt/orchestrator/internal/logging"
 
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes/fake"
 	"sigs.k8s.io/yaml"
 )
 
@@ -158,6 +166,43 @@ func TestRegistryScriptEmbedded(t *testing.T) {
 	for _, want := range []string{"REGISTRY_OK", "REGISTRY_SKIPPED", "rollout restart deploy/controller-manager", "storageClassName: kubevirt-csi", "ReadWriteOnce", `"rolloutStrategy":"Recreate"`} {
 		if !strings.Contains(s, want) {
 			t.Errorf("configure-registry.sh lacks %q", want)
+		}
+	}
+}
+
+// With no host class in the spec, nested storage is set up on the host
+// default once; a re-run keeps the class the controller is configured for
+// (driver-config) even after the host default moved, so it never recreates
+// the nested kubevirt-csi StorageClass on another class. A class in the spec
+// always wins.
+func TestInfraStorageClassKeepsTheConfiguredClass(t *testing.T) {
+	ctx := context.Background()
+	classes := []runtime.Object{
+		&storagev1.StorageClass{ObjectMeta: metav1.ObjectMeta{Name: "first-default"}, Provisioner: "csi.one"},
+		&storagev1.StorageClass{ObjectMeta: metav1.ObjectMeta{Name: "new-default",
+			Annotations: map[string]string{"storageclass.kubevirt.io/is-default-virt-class": "true"}}, Provisioner: "csi.two"},
+		&storagev1.StorageClass{ObjectMeta: metav1.ObjectMeta{Name: "chosen"}, Provisioner: "csi.three"},
+	}
+	driverConfig := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "driver-config", Namespace: labNs},
+		Data: map[string]string{"infraStorageClassEnforcement": enforcementYAML("first-default", "snap")}}
+	for _, c := range []struct {
+		name, spec string
+		configured bool
+		want, prov string
+	}{
+		{"first time: the host default", "", false, "new-default", "csi.two"},
+		{"re-run: the configured class", "", true, "first-default", "csi.one"},
+		{"spec class", "chosen", true, "chosen", "csi.three"},
+	} {
+		objs := classes
+		if c.configured {
+			objs = append(append([]runtime.Object{}, classes...), driverConfig)
+		}
+		s := NewStepExecutor(&k8s.Client{Clientset: fake.NewSimpleClientset(objs...)}, logging.New())
+		nc := labAt(crd.PhaseConfigureStorage)
+		nc.Spec.Storage.InfraStorageClassName = c.spec
+		if sc, prov, err := s.infraStorageClass(ctx, nc); err != nil || sc != c.want || prov != c.prov {
+			t.Errorf("%s: got %s %s %v, want %s %s", c.name, sc, prov, err, c.want, c.prov)
 		}
 	}
 }

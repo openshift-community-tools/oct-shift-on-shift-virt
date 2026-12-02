@@ -61,3 +61,22 @@ func TestCredentialRoutesNeedSecretAccess(t *testing.T) {
 		}
 	}
 }
+
+// The credential downloads are Sensitive: the kit enforces their checks even in
+// audit mode, where it would otherwise only log a denied read. Nothing else is.
+func TestOnlyCredentialRoutesAreSensitive(t *testing.T) {
+	table, err := (&Server{}).AuthRoutes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, rt := range table {
+		if rt.Sensitive {
+			got = append(got, rt.Pattern)
+		}
+	}
+	want := []string{"GET /api/v1/clusters/{name}/kubeconfig", "GET /api/v1/clusters/{name}/kubeadmin"}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("Sensitive routes %v, want %v", got, want)
+	}
+}
