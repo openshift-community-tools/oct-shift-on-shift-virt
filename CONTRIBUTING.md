@@ -90,6 +90,7 @@ Leave these to the maintainers. Do not change them in a pull request:
 
 - the version in `package.json` (both places), README, AGENTS.md and the deploy YAML
 - container images (`<version>-ocp4.22` and `-ocp4.21`, including the companion image; published tags are never overwritten)
+- `deploy/bundle.yaml`, the release bundle (rendered at release time from `deploy/`; change `deploy/*.yaml` instead)
 - git tags and the storefront catalog rows
 
 ## License
