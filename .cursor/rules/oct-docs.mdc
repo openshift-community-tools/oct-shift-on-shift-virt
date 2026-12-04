@@ -1,27 +1,23 @@
 ---
-description: OCT docs — AGENTS.md and README required; extension-standard checklist
+description: OCT docs — AGENTS.md and README required; the module guide is canonical
 alwaysApply: true
 ---
 
 # OCT docs
 
-Every OCT repo must have **AGENTS.md** and **README.md**. Keep plugin ID, image name, OCP branches, and the community disclaimer in both.
+Every OCT repository has **AGENTS.md** and **README.md**. Keep the plugin ID, image names, version, route and the community disclaimer in both.
+
+The canonical guide is oct-storefront `docs/extension-standard.md` ("Building an OCT extension"). Follow its checklist (section 6) for a new extension or a release; when this repository's docs disagree with it, the guide wins.
 
 ## Storefront vs extension
 
-- Storefront (`oct-storefront`): catalog hubs only. Document `catalog/community.yaml` and `spec.versions[]` (semver × OpenShift).
-- Extensions: tool routes only. Point catalog PRs at the storefront. Include the community disclaimer on pages.
+- Storefront (`oct-storefront`): the catalog and installer. Each tool's entry is `catalog/tools/<id>.yaml`; `catalog/community.yaml` is generated from those files by `scripts/gen-catalog.py` and never edited by hand.
+- Extensions (this repository): the tool's routes only, its own namespace, and for tools with a backend or companions `deploy/*.yaml` plus the release bundle `deploy/bundle.yaml` rendered by the storefront's `scripts/render-module-bundle.sh`. Catalog changes go in a pull request to the storefront.
 
-## New extension checklist
+## What the README says
 
-Copy `docs/extension-template/` (storefront). Then:
+What the tool does; what it needs on the cluster; that it installs from Community Tools; how to remove it completely (Remove only disables the plugin); where to report vulnerabilities (SECURITY.md); "Community project. Not officially supported by Red Hat."
 
-1. `oct-<name>` for directory, `consolePlugin.name`, ConsolePlugin CR, image.
-2. Cursor rules: `oct-naming.mdc`, `oct-ocp-versions.mdc`, `oct-semver.mdc`, `oct-docs.mdc`, `oct-extension-add.mdc`, `oct-no-env-hardcoding.mdc` (`alwaysApply: true`).
-3. `spec.versions[]` with `version` (semver), `channel`, `openshift` list, and **public** `image` whose tag is `<semver>-ocp<major.minor>` and **exists**. Never list a (version, OCP minor) row unless that exact combined tag is public.
-4. `spec.href` must match a `console-extensions.json` route. Bundled `catalog/deploy/oct-<name>.yaml` must include every required PVC, volume, RBAC, and Service. Precreate PVCs in that YAML; omit `storageClassName` for the cluster default (Add can override).
-5. PatternFly major matches the `ocp-X.Y` branch when APIs/PF diverge.
-6. `yarn build` in the extension and the storefront. **Add success is not Ready** — confirm the plugin Deployment is Running.
-7. Do not `oc apply` or push images unless the cluster owner asked.
+## What AGENTS.md says
 
-Canonical field list and **Add must go Ready**: `docs/extension-standard.md`.
+Identifiers, the shape (plugin-only, backend, companions), a "Companion images" table for every image besides the plugin, the release steps, and the do-not-break list (plugin ID, namespace, routes, proxy aliases, selectors, binding roleRefs).
