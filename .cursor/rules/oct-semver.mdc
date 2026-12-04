@@ -18,8 +18,18 @@ Examples: `1.1.0-ocp4.22`, `1.0.1-ocp4.22`. Not `ocp4.22-1.0.1` (same pair; semv
 spec:
   consolePlugin: oct-example
   defaultChannel: stable
-  pinVersion: "1.1.0"          # optional; Add stays on this semver
-  versions:
+  pinVersion: "1.0.0"          # optional; Add's default (users can still pick another version)
+  versions:                    # newest first; every version has a row for each minor
+    - version: "1.2.0"
+      channel: stable
+      openshift: ["4.21"]
+      image: quay.io/org/oct-example:1.2.0-ocp4.21
+      gitRef: v1.2.0
+    - version: "1.2.0"
+      channel: stable
+      openshift: ["4.22"]
+      image: quay.io/org/oct-example:1.2.0-ocp4.22
+      gitRef: v1.2.0
     - version: "1.0.0"
       channel: stable
       openshift: ["4.21"]
@@ -30,12 +40,9 @@ spec:
       openshift: ["4.22"]
       image: quay.io/org/oct-example:1.0.0-ocp4.22
       gitRef: v1.0.0
-    - version: "1.2.0"
-      channel: stable
-      openshift: ["4.22"]
-      image: quay.io/org/oct-example:1.2.0-ocp4.22
-      gitRef: v1.2.0
 ```
+
+Module-owned releases (tools with a backend or companions) add `deployURL`, `deploySHA256` and `minStorefront` to both rows, exactly as `render-module-bundle.sh` prints them.
 
 **Hard rule:** never list a catalog row for (version, OpenShift minor) unless that **exact** combined tag exists and is **public**. That is what caused Add-success / Open-404 (`:1.1.0` cataloged, only `:4.22` published).
 

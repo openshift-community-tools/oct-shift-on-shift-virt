@@ -1,19 +1,21 @@
 ---
-description: OCT Add must go Ready — combined public image tag exists; bundle complete; href matches routes
+description: OCT Add must go Ready — public combined image tags; complete, appliable manifests; href matches routes
 alwaysApply: true
 ---
 
 # OCT Add must go Ready
 
-Storefront **Add** creates Namespace, ConsolePlugin, and appends `spec.plugins` even when the plugin **never becomes Ready**. **Open** then 404s: href is registered, no plugin bundle (typical: nginx **ImagePullBackOff** / `manifest unknown`).
+Storefront **Add** applies the manifests and enables the ConsolePlugin without waiting for the pods. If the plugin never becomes Ready (typically **ImagePullBackOff** / `manifest unknown`), **Open** shows a 404.
 
-Before a catalog tile ships:
+Before a release:
 
-1. **Tag exists and is public.** `spec.versions[].image` (and every sidecar the bundle pulls) must pull anonymously. Community Add has **no pull secret**.
-2. **Combined tag exists.** Catalog `versions[].image` must be `<semver>-ocp<major.minor>` (e.g. `:1.1.0-ocp4.22`) and that exact public tag must exist. Do not catalog `:1.1.0` or `:4.22` as the install image. Same bits on two OCP minors → two tags on one digest.
-3. **Bundle is complete.** Add applies `catalog/deploy/oct-<name>.yaml` (register in `BUNDLED_DEPLOY`) or generated Namespace/Deployment/Service/ConsolePlugin only. Include every PVC, volume, RBAC, Service, and sidecar the Deployments need. **Required PVCs must be in the bundle** so Add creates them before Deployments. `oct-baremetal` needs PVC `image-cache` (100Gi).
-4. **StorageClass.** Omit PVC `storageClassName` to use the cluster default. Add shows a StorageClass dropdown when the bundle has a PVC. Optional PVC annotation `communitytools.io/storage-class` or CommunityTool `spec.storageClassName`. Never hardcode a lab StorageClass, network, or other cluster-specific value (`oct-no-env-hardcoding.mdc`).
-5. **href matches routes.** Catalog `spec.href` must match `console-extensions.json` (`oct-baremetal`: `/baremetal/nodes`; `oct-network-bond`: `/community-tools/network/bond`; `oct-banner`: `/community-tools/management/banner` unless those routes changed).
-6. **Add success is not Ready.** Confirm the plugin Deployment is Running (and `discovery-service` + Bound `image-cache` for Bare Metal Hosts) before calling the tile done.
+1. **Every image is public and the tag exists.** The plugin, the backend, companions and images started at runtime pull anonymously: Add has no pull secret. Check with `skopeo inspect --no-creds docker://<image>`.
+2. **Combined tags.** `<semver>-ocp<major.minor>` (e.g. `:1.1.0-ocp4.22`), both `-ocp4.21` and `-ocp4.22`, one build. Never catalog `:1.1.0` or `:4.22`.
+3. **Manifests are complete and appliable.** A new plugin-only tool may ship none: the storefront then generates Namespace, Deployment, Service, NetworkPolicy and ConsolePlugin. An existing tool with a file in the storefront's `catalog/deploy/` installs from that file (its plugin image is bumped in each catalog pull request; other changes need a storefront release). A tool with a backend or companions ships `deploy/*.yaml`, released as `deploy/bundle.yaml`: only kinds the storefront applies, fixed names, every PVC, volume, ConfigMap, Service and RBAC object the pods need (the storefront creates PVCs and ConfigMaps before Deployments).
+4. **Namespaces every cluster has.** The tool's objects go in its own namespace. The storefront refuses a bundle with objects in a namespace the cluster lacks: use other namespaces only when they always exist (`openshift`) or belong to an operator the tool requires anyway; otherwise the backend grants itself access there at runtime with the caller's token (a RoleBinding to a ClusterRole the bundle ships, declared in `spec.security.privileged.runtimeCreates`).
+5. **StorageClass.** Omit PVC `storageClassName` (cluster default). Optional: PVC annotation `communitytools.io/storage-class` or CommunityTool `spec.storageClassName`. Never a lab StorageClass (`oct-no-env-hardcoding.mdc`).
+6. **Immutable fields.** Never change a released Deployment's `spec.selector` or a binding's `roleRef`.
+7. **href matches routes.** Catalog `spec.href` is a path registered in `console-extensions.json`.
+8. **Add success is not Ready.** Confirm every Deployment of the tool is Running and Open loads the page before calling it done.
 
-Canonical checklist: storefront `docs/extension-standard.md`. Do not `oc apply` unless asked.
+Canonical: oct-storefront `docs/extension-standard.md`. Do not `oc apply` unless asked.
