@@ -48,4 +48,8 @@ Work on a branch of your fork of oct-storefront, in the clone you rendered with 
 
 ## This module
 
-`oct-shift-on-shift-virt` is still bundled in the storefront (`catalog/deploy/oct-shift-on-shift-virt.yaml`), not a module-owned bundle yet. Until it moves (guide, section 5, "Moving an existing tool to module-owned bundles"), a release regenerates that file in the catalog pull request and needs a storefront release, and steps 3 to 5 above (the bundle) don't apply: tag `v<semver>` on the release commit. See "How this module fits OCT" in AGENTS.md.
+`oct-shift-on-shift-virt` is a module-owned release from 0.8.1 on: steps 3 to 6 above apply, with
+
+`<storefront>/scripts/render-module-bundle.sh --tool oct-shift-on-shift-virt --version <semver> deploy/crd.yaml deploy/install.yaml`
+
+The storefront's `catalog/deploy/oct-shift-on-shift-virt.yaml` is frozen at 0.8.0: never regenerate it or bump its image. `oct-shift-on-shift-virt-orchestrator` is rebuilt only when its code changes; otherwise it keeps its published tag and the render pins it by digest. See "Releasing" in AGENTS.md.

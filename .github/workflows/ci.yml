@@ -4,6 +4,7 @@ on:
   pull_request:
   push:
     branches: [main]
+    tags: ['v*']  # module CI checks the release bundle on release tags
 
 # Read-only: pull requests from forks run with no secrets and cannot push.
 permissions:
@@ -45,3 +46,11 @@ jobs:
         run: go vet ./...
       - name: go test
         run: go test ./...
+
+  # Module CI (oct-storefront docs/extension-standard.md 4.1): deploy/ against spec.security
+  # and the module rules on pull requests and pushes; on v* tags also the release bundle
+  # (committed, pinned, public, no drift), with its sha256 and catalog rows in the summary.
+  module-bundle:
+    uses: openshift-community-tools/oct-storefront/.github/workflows/module-bundle.yml@main
+    with:
+      tool: oct-shift-on-shift-virt
