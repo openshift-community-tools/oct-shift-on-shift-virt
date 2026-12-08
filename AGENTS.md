@@ -25,7 +25,7 @@ This repository is an OCT extension. Build and release it as the guide says: **[
 
 Display name is **Shift-on-Shift Virt**.
 
-**Current version:** `0.8.1` (package.json / consolePlugin.version).
+**Current version:** `0.8.2` (package.json / consolePlugin.version).
 
 ## Architecture
 
@@ -179,6 +179,18 @@ The cUDN is named exactly `spec.clusterName` (do not rename it: existing cluster
 **Uninstall** (`docs/uninstall.md`, `hack/uninstall.sh`, dry run unless `--yes`): remove the plugin entry from `spec.plugins` (no new clusters from the console), delete the NestedClusters and wait for the finalizers, repeating the delete on every check (orchestrator must be running; checked before anything changes), stop the orchestrator, then the CRDs, cluster RBAC (bindings first; per-cluster bindings by the label, everything else by exact name), the ConsolePlugin, the namespace. A new cluster-scoped object or name must be added there too; `TestUninstallScriptMatchesCode` and `TestUninstallOrder` (fake `oc`) cover it.
 
 Deletion bookkeeping (`engine.go`): every reconcile has its own `reconcileRun` entry, and every teardown clears the `deleting` mark when it ends, whichever path started it (Deleting phase or finalizer). A live (non-deleting) event clears a stale mark. Before this, a cluster deleted and re-created with the same name could not be deleted again until its install timed out. Covered by `engine_delete_test.go`.
+
+## VM power state (`vms` in the cluster API)
+
+The phase means "installed", not "running": Ready stays Ready when the VMs are stopped (day-2 storage, Express masters and host routes gate on `PhaseReady`, so never derive the phase from power). Since 0.8.2 the API reports the VMs' live power state instead (`internal/api/vmpower.go`):
+
+- `GET /api/v1/clusters` items and `GET /api/v1/clusters/{name}` (top level, beside `spec`/`status`; it is not stored in the CR) carry `vms`: `{"total": 4, "running": 0, "states": {"Stopped": 4}}`. `states` counts by KubeVirt `printableStatus`; a VM without one yet counts as `NoStatus` (KubeVirt's own `Unknown` means the VM's node is unreachable). `running` counts `Running` and `Migrating`. A cluster without VMs has `total: 0` (known), unlike a missing `vms` (unknown). List items also carry `clusterNamespace` (`spec.namespace`).
+- A cluster's VMs are those in `spec.namespace` with label `oct-shift-on-shift-virt/cluster=<spec.clusterName>` (`k8s.ClusterLabel`): the rule Express uses for a cluster's VMs (`clusterVMs`), which `ListVMs` implements. Masters, workers, the bastion.
+- Cost: the list makes one label-selected VM list across all namespaces, grouped by namespace and label (`k8s.ListAllClusterVMs`), and skips it when no listed cluster is Ready (the Masters tab polls the list); the detail makes one list in the cluster's namespace. Both reads time out after 5 s. No extra RBAC (the ClusterRole already lists VMs).
+- A failed VM read leaves `vms` out (unknown); the request still succeeds. The failure is a warning at most once a minute, debug otherwise.
+- **Security:** `vms` is read with the orchestrator's ServiceAccount and served behind the same permission check as the cluster routes, so it returns counts by state only, never VM names. Keep it that way: anything more specific belongs behind the user's own RBAC.
+- The Manage tab (`VMPowerStatus.tsx`, `vmPowerIssue` is a small pure function) adds a second Label to a **Ready** cluster only, never to other phases (a master keeps its VMs stopped), and nothing when `vms` is absent: nothing when all run; red `No VMs` (total 0); red `VM error` (any state outside the known set, `Unknown` included); blue `Starting` (Starting, Provisioning, WaitingForVolumeBinding, WaitingForReceiver, NoStatus); blue `Stopping` (Stopping, Terminating); grey `Stopped` (all Stopped); grey `Not running` (none running, Stopped and Paused mixed); orange `Partly running (r/t)`. The explanation is the tooltip; the detail page also shows an inline alert with the per-state counts.
+
 ## Key code files
 
 | File | What it does |
@@ -230,7 +242,7 @@ Import from `@patternfly/react-core` ^6. Do **not** import PatternFly CSS. Prefi
 
 | Image | Current version | Quay repo |
 | --- | --- | --- |
-| `oct-shift-on-shift-virt-orchestrator` | **0.8.0** (plugin 0.8.1 ships it unchanged) | `quay.io/openshift-community-tools/oct-shift-on-shift-virt-orchestrator` |
+| `oct-shift-on-shift-virt-orchestrator` | **0.8.2** | `quay.io/openshift-community-tools/oct-shift-on-shift-virt-orchestrator` |
 | `sos-installer-helper` | **4.22** | `quay.io/openshift-community-tools/sos-installer-helper` (Jobs: `oc`, `openshift-install`, `python3`) |
 | `sos-ssh-helper` | **1.0.0** | `quay.io/openshift-community-tools/sos-ssh-helper` (SSH Jobs; override `SSH_HELPER_IMAGE`). Must stay public: run `hack/check-images-public.sh` before releases. |
 

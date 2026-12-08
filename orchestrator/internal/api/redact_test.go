@@ -28,7 +28,7 @@ func TestGetClusterRedactsSecrets(t *testing.T) {
 		},
 	}}
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
-		map[schema.GroupVersionResource]string{nestedClusterGVR: "NestedClusterList"}, nc)
+		map[schema.GroupVersionResource]string{nestedClusterGVR: "NestedClusterList", testVMGVR: "VirtualMachineList"}, nc)
 	srv := NewServer(&k8s.Client{DynamicClient: dyn}, logging.New())
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/clusters/c1", nil))
@@ -74,7 +74,7 @@ func TestGetClusterRedactsLastApplied(t *testing.T) {
 			"bastion": map[string]interface{}{"password": "PASSWORD"}},
 	}}
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
-		map[schema.GroupVersionResource]string{nestedClusterGVR: "NestedClusterList"}, nc)
+		map[schema.GroupVersionResource]string{nestedClusterGVR: "NestedClusterList", testVMGVR: "VirtualMachineList"}, nc)
 	srv := NewServer(&k8s.Client{DynamicClient: dyn}, logging.New())
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/clusters/c1", nil))

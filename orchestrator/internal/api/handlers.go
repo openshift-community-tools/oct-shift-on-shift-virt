@@ -47,6 +47,8 @@ type Server struct {
 	client *k8s.Client
 	logger *logging.Logger
 	mux    *http.ServeMux
+	// vmWarn throttles the warning for a failing VM power read.
+	vmWarn warnThrottle
 }
 
 func NewServer(client *k8s.Client, logger *logging.Logger) *Server {
@@ -54,6 +56,7 @@ func NewServer(client *k8s.Client, logger *logging.Logger) *Server {
 		client: client,
 		logger: logger.WithComponent("api"),
 		mux:    http.NewServeMux(),
+		vmWarn: warnThrottle{interval: time.Minute},
 	}
 	s.registerRoutes()
 	return s
@@ -178,8 +181,19 @@ func (s *Server) listClusters(w http.ResponseWriter, r *http.Request) {
 		// become a master ("" if it can).
 		CloneOf       string `json:"cloneOf,omitempty"`
 		MasterRefusal string `json:"masterRefusal,omitempty"`
+		// ClusterNamespace is spec.namespace, where the cluster's VMs live
+		// (Namespace is the NestedCluster's own).
+		ClusterNamespace string `json:"clusterNamespace,omitempty"`
+		// VMs: live power state of the cluster's VMs; absent when unknown,
+		// and when no listed cluster is Ready (nothing shows it then).
+		VMs *VMPower `json:"vms,omitempty"`
 	}
 
+	// One VM list for all clusters, grouped by owner (not one per cluster).
+	var power map[vmOwner]*VMPower
+	if anyReady(list.Items) {
+		power = s.allVMPower(r.Context())
+	}
 	var items []clusterItem
 	for _, item := range list.Items {
 		phase, _, _ := unstructured.NestedString(item.Object, "status", "phase")
@@ -189,14 +203,16 @@ func (s *Server) listClusters(w http.ResponseWriter, r *http.Request) {
 		topology, _, _ := unstructured.NestedString(item.Object, "spec", "topology")
 
 		items = append(items, clusterItem{
-			Name:        item.GetName(),
-			Namespace:   item.GetNamespace(),
-			Phase:       phase,
-			ConsoleURL:  consoleURL,
-			APIEndpoint: apiEndpoint,
-			OCPVersion:  ocpVersion,
-			Topology:    topology,
-			CreatedAt:   item.GetCreationTimestamp().Format("2006-01-02T15:04:05Z"),
+			Name:             item.GetName(),
+			Namespace:        item.GetNamespace(),
+			Phase:            phase,
+			ConsoleURL:       consoleURL,
+			APIEndpoint:      apiEndpoint,
+			OCPVersion:       ocpVersion,
+			Topology:         topology,
+			CreatedAt:        item.GetCreationTimestamp().Format("2006-01-02T15:04:05Z"),
+			ClusterNamespace: clusterSecretNamespace(&item),
+			VMs:              vmPowerFor(power, clusterVMOwner(&item)),
 		})
 		if nc, err := toNestedCluster(&item); err == nil {
 			last := &items[len(items)-1]
@@ -217,7 +233,13 @@ func (s *Server) getCluster(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusNotFound, "cluster not found")
 		return
 	}
-	s.writeJSON(w, http.StatusOK, redactSpec(obj))
+	out := redactSpec(obj)
+	// Top level, next to the object's own fields: it is read live from the
+	// VMs, not stored in the NestedCluster. Absent when unknown.
+	if p := s.clusterVMPower(r.Context(), obj); p != nil {
+		out["vms"] = p
+	}
+	s.writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) createCluster(w http.ResponseWriter, r *http.Request) {

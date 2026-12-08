@@ -432,5 +432,22 @@
   "Host storage this adds to the cluster’s quota": "Host storage this adds to the cluster’s quota",
   "Nested volumes (your allowance): {{gi}} GiB": "Nested volumes (your allowance): {{gi}} GiB",
   "Nested image registry: {{gi}} GiB": "Nested image registry: {{gi}} GiB",
-  "Total added: {{gi}} GiB, on top of the VM disks the cluster already uses": "Total added: {{gi}} GiB, on top of the VM disks the cluster already uses"
+  "Total added: {{gi}} GiB, on top of the VM disks the cluster already uses": "Total added: {{gi}} GiB, on top of the VM disks the cluster already uses",
+  "VMs in namespace {{namespace}}: {{counts}}": "VMs in namespace {{namespace}}: {{counts}}",
+  "VM error": "VM error",
+  "{{n}} of {{total}} VMs report a problem ({{states}}). Check them under Virtualization > VirtualMachines.": "{{n}} of {{total}} VMs report a problem ({{states}}). Check them under Virtualization > VirtualMachines.",
+  "Starting": "Starting",
+  "{{n}} of {{total}} VMs are starting. The cluster is usable once all of them run and its nodes are Ready.": "{{n}} of {{total}} VMs are starting. The cluster is usable once all of them run and its nodes are Ready.",
+  "Stopping": "Stopping",
+  "{{n}} of {{total}} VMs are stopping.": "{{n}} of {{total}} VMs are stopping.",
+  "Stopped": "Stopped",
+  "All {{total}} VMs are stopped; start them to use the cluster.": "All {{total}} VMs are stopped; start them to use the cluster.",
+  "Not running": "Not running",
+  "None of the {{total}} VMs is running; start them to use the cluster.": "None of the {{total}} VMs is running; start them to use the cluster.",
+  "Partly running ({{running}}/{{total}})": "Partly running ({{running}}/{{total}})",
+  "{{running}} of {{total}} VMs are running; start the others to use the cluster.": "{{running}} of {{total}} VMs are running; start the others to use the cluster.",
+  "VMs: {{counts}}": "VMs: {{counts}}",
+  "No VMs": "No VMs",
+  "No VMs found in namespace {{namespace}}.": "No VMs found in namespace {{namespace}}.",
+  "No VMs found for this cluster.": "No VMs found for this cluster."
 }

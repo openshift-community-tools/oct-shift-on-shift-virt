@@ -23,6 +23,7 @@ import {
   Td,
 } from '@patternfly/react-table';
 import { deleteCluster, fetchClusters } from '../../utils/api';
+import { VMPower, VMPowerLabel } from './VMPowerStatus';
 
 const I18N = 'plugin__oct-shift-on-shift-virt';
 
@@ -33,6 +34,10 @@ interface ClusterListItem {
   consoleURL: string;
   apiEndpoint: string;
   createdAt: string;
+  // spec.namespace, where the cluster's VMs live.
+  clusterNamespace?: string;
+  // Live VM power state; absent when the orchestrator could not read it.
+  vms?: VMPower;
 }
 
 const PHASE_COLORS: Record<string, 'green' | 'blue' | 'orange' | 'red' | 'grey'> = {
@@ -121,7 +126,8 @@ const ClusterTable: FC = () => {
               </Td>
               <Td>{c.namespace}</Td>
               <Td>
-                <Label color={PHASE_COLORS[c.phase] || 'grey'}>{c.phase}</Label>
+                <Label color={PHASE_COLORS[c.phase] || 'grey'}>{c.phase}</Label>{' '}
+                <VMPowerLabel phase={c.phase} vms={c.vms} namespace={c.clusterNamespace} />
               </Td>
               <Td>
                 {c.consoleURL ? (
