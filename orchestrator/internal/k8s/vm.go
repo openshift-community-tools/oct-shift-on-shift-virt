@@ -257,12 +257,31 @@ func (c *Client) DeleteVM(ctx context.Context, namespace, name string) error {
 	return nil
 }
 
+// ClusterLabel names the nested cluster a VM (or another object) belongs to.
+const ClusterLabel = "oct-shift-on-shift-virt/cluster"
+
+// ListVMs lists one nested cluster's VMs: those in its namespace carrying its
+// cluster label.
 func (c *Client) ListVMs(ctx context.Context, namespace, clusterName string) ([]unstructured.Unstructured, error) {
 	list, err := c.DynamicClient.Resource(vmGVR).Namespace(namespace).List(ctx, metav1.ListOptions{
-		LabelSelector: "oct-shift-on-shift-virt/cluster=" + clusterName,
+		LabelSelector: ClusterLabel + "=" + clusterName,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("listing VMs for cluster %s: %w", clusterName, err)
+	}
+	return list.Items, nil
+}
+
+// ListAllClusterVMs lists the VMs of every nested cluster, in every
+// namespace, in one call: each VM carrying the cluster label (masters,
+// workers, the bastion, infra helper VMs). Callers group them by namespace
+// and label (the API's power summary in the cluster list).
+func (c *Client) ListAllClusterVMs(ctx context.Context) ([]unstructured.Unstructured, error) {
+	list, err := c.DynamicClient.Resource(vmGVR).Namespace(metav1.NamespaceAll).List(ctx, metav1.ListOptions{
+		LabelSelector: ClusterLabel,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("listing nested cluster VMs: %w", err)
 	}
 	return list.Items, nil
 }

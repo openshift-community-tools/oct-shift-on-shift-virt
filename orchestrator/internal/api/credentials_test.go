@@ -87,7 +87,7 @@ func credentialsHandler(t *testing.T, mode auth.Mode) (http.Handler, *atomic.Int
 		"status":   map[string]interface{}{"kubeconfigSecretRef": "c1-kubeconfig", "kubeadminSecretRef": "c1-kubeadmin"},
 	}}
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
-		map[schema.GroupVersionResource]string{nestedClusterGVR: "NestedClusterList"}, nc)
+		map[schema.GroupVersionResource]string{nestedClusterGVR: "NestedClusterList", testVMGVR: "VirtualMachineList"}, nc)
 	// The orchestrator's own clients use its ServiceAccount token, as in the pod.
 	cfg := &rest.Config{Host: srv.URL, BearerToken: saToken, TLSClientConfig: rest.TLSClientConfig{CAData: ca}}
 	cs, err := kubernetes.NewForConfig(cfg)

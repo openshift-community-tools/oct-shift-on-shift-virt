@@ -42,6 +42,7 @@ import {
 import CommunityDisclaimer from '../shared/CommunityDisclaimer';
 import ConfigViewer from './ConfigViewer';
 import EnableStorageModal from './EnableStorageModal';
+import { VMPower, VMPowerLabel, vmPowerIssue, vmStateCounts } from './VMPowerStatus';
 import { deleteCluster, fetchCluster, fetchExternalCA, fetchKubeadmin, fetchKubeconfig } from '../../utils/api';
 
 const I18N = 'plugin__oct-shift-on-shift-virt';
@@ -116,6 +117,9 @@ interface ClusterDetail {
     installConfig?: string;
     agentConfig?: string;
   };
+  // Live VM power state, added by the orchestrator (not part of the
+  // NestedCluster); absent when it could not be read.
+  vms?: VMPower;
 }
 
 const PHASE_COLORS: Record<string, 'green' | 'blue' | 'orange' | 'red' | 'grey'> = {
@@ -262,6 +266,8 @@ const ClusterDetailPage: FC = () => {
   const canAddStorage = isReady && !storageReady && !spec.virtualization?.enabled;
   const canAddVirtualization = isReady && !virtualizationReady;
   const nodeCount = (spec.masters?.count ?? 0) + (spec.workers?.count ?? 0) + (spec.infra?.count ?? 0);
+  const vmNamespace = spec.namespace || `${spec.clusterName}-ns`;
+  const vmIssue = vmPowerIssue(status.phase, cluster.vms, vmNamespace, t);
 
   return (
     <>
@@ -293,6 +299,11 @@ const ClusterDetailPage: FC = () => {
                   {status.phase}
                 </Label>
               </SplitItem>
+              {vmIssue && (
+                <SplitItem>
+                  <VMPowerLabel phase={status.phase} vms={cluster.vms} namespace={vmNamespace} />
+                </SplitItem>
+              )}
               <SplitItem>{status.message}</SplitItem>
               {spec.source?.master && (
                 <SplitItem>
@@ -301,6 +312,21 @@ const ClusterDetailPage: FC = () => {
               )}
             </Split>
           </StackItem>
+          {vmIssue && cluster.vms && (
+            <StackItem>
+              <Alert
+                variant={vmIssue.color === 'red' ? 'danger' : vmIssue.color === 'blue' ? 'info' : 'warning'}
+                isInline
+                title={vmIssue.text}
+              >
+                {cluster.vms.total > 0 &&
+                  t('VMs in namespace {{namespace}}: {{counts}}', {
+                    namespace: vmNamespace,
+                    counts: vmStateCounts(cluster.vms),
+                  })}
+              </Alert>
+            </StackItem>
+          )}
           {status.phase === 'Master' && (
             <StackItem>
               <Alert variant="info" isInline title={t('This cluster is a master')}>
