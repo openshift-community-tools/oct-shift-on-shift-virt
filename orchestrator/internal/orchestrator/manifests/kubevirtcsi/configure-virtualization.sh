@@ -35,6 +35,9 @@ YAML
   read -r src srcns ch <<<"$pm"
   [ -n "$src" ] && [ -n "$srcns" ] && [ -n "$ch" ] || fatal "the community-kubevirt-hyperconverged package manifest is incomplete: '$pm'"
   echo "OK community-kubevirt-hyperconverged from catalog $src ($srcns), channel $ch"
+  # The community operator supports only the AllNamespaces install mode (an
+  # OperatorGroup with no targetNamespaces); Red Hat's cnv.yaml uses
+  # OwnNamespace, which the community CSV refuses (UnsupportedOperatorGroup).
   cat <<YAML | $N apply -f - >/dev/null
 apiVersion: v1
 kind: Namespace
@@ -43,7 +46,7 @@ metadata: {name: $NS}
 apiVersion: operators.coreos.com/v1
 kind: OperatorGroup
 metadata: {name: kubevirt-hyperconverged-group, namespace: $NS}
-spec: {targetNamespaces: [$NS]}
+spec: {}
 ---
 apiVersion: operators.coreos.com/v1alpha1
 kind: Subscription

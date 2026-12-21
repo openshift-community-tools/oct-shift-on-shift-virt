@@ -89,6 +89,10 @@ func TestConfigureVirtualizationOKD(t *testing.T) {
 			t.Errorf("with a catalog: no %q in\n%s", want, withCatalog)
 		}
 	}
+	// The community CSV supports only AllNamespaces: no targetNamespaces.
+	if strings.Contains(withCatalog, "targetNamespaces") {
+		t.Errorf("the community operator refuses an OwnNamespace OperatorGroup:\n%s", withCatalog)
+	}
 	if strings.Contains(withCatalog, "operatorhubio-catalog") || strings.Contains(withCatalog, "redhat-operators") || strings.Contains(withCatalog, "cnv.yaml") {
 		t.Errorf("with a catalog: must not add OperatorHub.io or use Red Hat's catalog:\n%s", withCatalog)
 	}
