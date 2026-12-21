@@ -56,11 +56,11 @@ Each phase is idempotent and the current phase is stored on the resource, so the
 
 ## Requirements
 
-- **OpenShift Virtualization**, with the `l2bridge` network binding plugin registered:
+- **OpenShift Virtualization** (on an OKD host: the community KubeVirt HyperConverged operator), with the `l2bridge` network binding plugin registered:
   `oc get kubevirt -A -o jsonpath='{.items[0].spec.configuration.network.binding}'`
 - A **StorageClass that binds ReadWriteMany Block volumes** (nested root disks; needed for live migration).
 - An **external network** (a NetworkAttachmentDefinition) plus two free static addresses on it, for the nested API and ingress VIPs.
-- The `centos-stream9` DataSource in `openshift-virtualization-os-images` (bastion base image; override with `BASTION_BASE_IMAGE`).
+- The `centos-stream9` DataSource in `openshift-virtualization-os-images`, or `kubevirt-os-images` on an OKD host (bastion base image; override with `BASTION_BASE_IMAGE` and `BASTION_BASE_IMAGE_NAMESPACE`).
 - A Red Hat **pull secret** (OpenShift clusters only; OKD needs none) and an SSH public key. The orchestrator generates its own automation key pair; your key stays authorised on the nodes.
 - Capacity for the masters you size in the wizard, plus the bastion (1 vCPU / 2 GiB, or 2 vCPU / 4 GiB with the desktop).
 
@@ -138,6 +138,7 @@ Orchestrator environment variables (all optional unless noted):
 | `EDGE_PROXY_VLAN_IP`, `EDGE_PROXY_NAD` | Enable the API host route. Static address and `<namespace>/<name>` of the external NAD. Both empty = off. |
 | `EDGE_PROXY_IMAGE` | Edge proxy image (default HAProxy). |
 | `BASTION_BASE_IMAGE` | DataSource for the bastion (default `centos-stream9`). |
+| `BASTION_BASE_IMAGE_NAMESPACE` | Namespace of that DataSource (default: `openshift-virtualization-os-images` if it exists, else `kubevirt-os-images`). |
 | `SSH_HELPER_IMAGE` | Image for in-namespace SSH jobs. |
 
 ## Known limitations
