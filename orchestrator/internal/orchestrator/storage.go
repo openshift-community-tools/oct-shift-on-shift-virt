@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/OOsemka/oct-shift-on-shift-virt/orchestrator/internal/crd"
+	"github.com/OOsemka/oct-shift-on-shift-virt/orchestrator/internal/release"
 
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
@@ -189,13 +190,14 @@ func (s *StepExecutor) configureVirtualization(ctx context.Context, nc *crd.Nest
 		_, err = s.runStorageJob(ctx, nc, nc.Spec.ClusterName+"-configure-virtualization", "configure-virtualization.sh", []corev1.EnvVar{
 			{Name: "INFRA_VSC", Value: vsc},
 			{Name: "NESTED_CPS", Value: string(cps)},
+			{Name: "VIRT_DIST", Value: string(nc.Spec.Dist())},
 		}, 75*time.Minute)
 	}
 	if err != nil {
 		log.Error("OpenShift Virtualization not configured (cluster still healthy)", "error", err.Error())
 		setCondition(nc, conditionVirtualizationReady, metav1.ConditionFalse, "ConfigureFailed", err.Error())
 	} else {
-		msg := "OpenShift Virtualization installed; VM disks use kubevirt-csi (host " + sc + ")"
+		msg := virtProduct(nc) + " installed; VM disks use kubevirt-csi (host " + sc + ")"
 		log.Info("nested virtualization ready")
 		setCondition(nc, conditionVirtualizationReady, metav1.ConditionTrue, "Installed", msg)
 	}
@@ -726,4 +728,14 @@ func lastFatal(logs string) string {
 		}
 	}
 	return ""
+}
+
+// virtProduct names what ConfigureVirtualization installs in the nested
+// cluster: Red Hat's OpenShift Virtualization, or on OKD the community
+// KubeVirt HyperConverged operator.
+func virtProduct(nc *crd.NestedCluster) string {
+	if nc.Spec.Dist() == release.OKD {
+		return "KubeVirt (community HyperConverged)"
+	}
+	return "OpenShift Virtualization"
 }

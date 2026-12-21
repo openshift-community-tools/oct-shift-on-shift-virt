@@ -1,5 +1,6 @@
 import React, { FC } from 'react';
 import { useTranslation } from 'react-i18next';
+import { isOKD } from '../../utils/distribution';
 import {
   Alert,
   Form,
@@ -28,11 +29,12 @@ const CredentialsStep: FC<Props> = ({ config, onChange, labDefaults }) => {
   const { t } = useTranslation(I18N);
 
   const pullErr = config.pullSecret ? validatePullSecret(config.pullSecret) : undefined;
+  const okd = isOKD(config.distribution);
   const sshErr = config.sshKey ? validateSSHKey(config.sshKey) : undefined;
 
   return (
     <Form className="sos-form">
-      <FormGroup label={t('Pull Secret')} isRequired={!labDefaults?.pullSecretSet} fieldId="pull-secret">
+      <FormGroup label={t('Pull Secret')} isRequired={!okd && !labDefaults?.pullSecretSet} fieldId="pull-secret">
         <TextArea
           id="pull-secret"
           value={config.pullSecret}
@@ -43,7 +45,9 @@ const CredentialsStep: FC<Props> = ({ config, onChange, labDefaults }) => {
           placeholder={
             labDefaults?.pullSecretSet
               ? t('Leave empty to use the lab default pull secret')
-              : '{"auths":{"cloud.openshift.com":{"auth":"..."},...}}'
+              : okd
+                ? t('Optional for OKD')
+                : '{"auths":{"cloud.openshift.com":{"auth":"..."},...}}'
           }
         />
         <FormHelperText>
@@ -53,7 +57,9 @@ const CredentialsStep: FC<Props> = ({ config, onChange, labDefaults }) => {
                 <>
                   {labDefaults?.pullSecretSet
                     ? t('Leave empty to use the lab default, or paste a pull secret for this cluster only. ')
-                    : t('Paste your Red Hat pull secret JSON. ')}
+                    : okd
+                      ? t('OKD needs no pull secret: its release images are public. Paste one only if the cluster must pull from a private registry. ')
+                      : t('Paste your Red Hat pull secret JSON. ')}
                   <a
                     href="https://console.redhat.com/openshift/install/metal/agent-based"
                     target="_blank"

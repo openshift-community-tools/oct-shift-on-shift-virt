@@ -398,7 +398,7 @@ func (e *Engine) reconcile(ctx context.Context, nc *crd.NestedCluster) {
 			e.updateStatus(ctx, nc, crd.PhaseFailed, err.Error())
 			return
 		}
-		if err := release.Supported(nc.Spec.OCPVersion); err != nil {
+		if err := release.SupportedFor(nc.Spec.Dist(), nc.Spec.OCPVersion); err != nil {
 			log.Error("refusing to install", "error", err.Error())
 			e.updateStatus(ctx, nc, crd.PhaseFailed, err.Error())
 			return

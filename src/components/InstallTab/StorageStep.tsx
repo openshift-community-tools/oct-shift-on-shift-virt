@@ -1,5 +1,6 @@
 import React, { FC } from 'react';
 import { useTranslation } from 'react-i18next';
+import { virtProductName } from '../../utils/distribution';
 import {
   Alert,
   Checkbox,
@@ -158,9 +159,10 @@ const StorageStep: FC<Props> = ({ config, onChange }) => {
         />
         <Checkbox
           id="nested-virtualization"
-          label={t('OpenShift Virtualization in the nested cluster')}
+          label={t('{{virt}} in the nested cluster', { virt: virtProductName(config.distribution) })}
           description={t(
-            'Also installs OpenShift Virtualization and configures it to use nested storage, so the nested cluster can run virtual machines. Includes nested storage.',
+            'Also installs {{virt}} and configures it to use nested storage, so the nested cluster can run virtual machines. Includes nested storage.',
+            { virt: virtProductName(config.distribution) },
           )}
           isChecked={config.virtualization.enabled}
           onChange={(_e, checked) =>

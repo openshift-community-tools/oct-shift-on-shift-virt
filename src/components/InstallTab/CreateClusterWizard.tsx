@@ -1,6 +1,7 @@
 import React, { FC, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom-v5-compat';
 import { useTranslation } from 'react-i18next';
+import { isOKD } from '../../utils/distribution';
 import {
   Alert,
   Wizard,
@@ -81,10 +82,11 @@ const CreateClusterWizard: FC<Props> = ({ refreshKey = 0 }) => {
 
   const netProblems = [...networkProblems(config.network, hostNetwork), ...networkPluginProblems(config)];
   const eaProblems = externalAccessProblems(config);
-  // Without a pull secret here or in the lab defaults the install would only
-  // fail later, at CreateSecrets.
+  // Without a pull secret here or in the lab defaults an OpenShift install
+  // would only fail later, at CreateSecrets. OKD needs none (the orchestrator
+  // gives it OKD's placeholder).
   const credentialProblems: { field: string; key: string; values?: Record<string, string> }[] =
-    !config.pullSecret.trim() && !labDefaults?.pullSecretSet
+    !isOKD(config.distribution) && !config.pullSecret.trim() && !labDefaults?.pullSecretSet
       ? [{ field: 'pullSecret', key: 'Paste a pull secret on the Credentials step, or store one in the Lab Defaults tab.' }]
       : [];
   const blocking = [...netProblems, ...eaProblems, ...credentialProblems];

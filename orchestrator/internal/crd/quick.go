@@ -131,7 +131,12 @@ func BuildQuickSpec(name string, s LabSettings, hasPullSecret bool, pool *IPPool
 	if err := ValidateClusterName(name); err != nil {
 		problems = append(problems, err.Error())
 	}
-	if !hasPullSecret {
+	dist, derr := release.ParseDistribution(s.Distribution)
+	if derr != nil {
+		problems = append(problems, "lab defaults: "+derr.Error())
+	}
+	// OKD needs no Red Hat pull secret (the orchestrator uses OKD's placeholder).
+	if !hasPullSecret && dist != release.OKD {
 		problems = append(problems, "the lab defaults have no pull secret")
 	}
 	// Same minimums as the NestedCluster CRD (masters).
@@ -143,8 +148,8 @@ func BuildQuickSpec(name string, s LabSettings, hasPullSecret bool, pool *IPPool
 		problems = append(problems, "the lab defaults have no base domain")
 	}
 	if strings.TrimSpace(s.OCPVersion) == "" {
-		problems = append(problems, "the lab defaults have no OpenShift version")
-	} else if err := release.Supported(s.OCPVersion); err != nil {
+		problems = append(problems, "the lab defaults have no "+dist.Product()+" version")
+	} else if err := release.SupportedFor(dist, s.OCPVersion); err != nil {
 		problems = append(problems, "lab defaults: "+err.Error())
 	}
 	if s.IPPool == "" {
@@ -170,7 +175,13 @@ func BuildQuickSpec(name string, s LabSettings, hasPullSecret bool, pool *IPPool
 		Namespace:   name + "-ns",
 		OCPVersion:  strings.TrimSpace(s.OCPVersion),
 		Topology:    "compact",
-		Masters:     NodeSizing{Count: 3, CPUCores: s.MasterCores, MemoryGi: s.MasterMemoryGi, DiskGi: s.MasterDiskGi},
+		Distribution: func() string {
+			if dist == release.OKD {
+				return string(release.OKD)
+			}
+			return ""
+		}(),
+		Masters: NodeSizing{Count: 3, CPUCores: s.MasterCores, MemoryGi: s.MasterMemoryGi, DiskGi: s.MasterDiskGi},
 		// The CRD requires sizes even for zero-count pools; same values as the wizard.
 		Workers: NodeSizing{Count: 0, CPUCores: 4, MemoryGi: 16, DiskGi: 120},
 		Infra:   NodeSizing{Count: 0, CPUCores: 4, MemoryGi: 16, DiskGi: 120},

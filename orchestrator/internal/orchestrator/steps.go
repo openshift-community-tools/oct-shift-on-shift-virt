@@ -228,6 +228,13 @@ func (s *StepExecutor) createSecrets(ctx context.Context, nc *crd.NestedCluster)
 			return fmt.Errorf("creating pull secret from lab defaults: %w", err)
 		}
 		s.logger.WithCluster(nc.Spec.ClusterName).Info("pull secret taken from the lab defaults")
+	case nc.Spec.PullSecretRef.Name == "" && nc.Spec.Dist() == release.OKD:
+		// OKD's release images are public. The installer still wants a pull
+		// secret, so OKD clusters without one get OKD's documented placeholder.
+		if err := s.client.CreatePullSecret(ctx, ns, pullSecretNameFor(nc), crd.OKDPlaceholderPullSecret); err != nil {
+			return fmt.Errorf("creating the OKD placeholder pull secret: %w", err)
+		}
+		s.logger.WithCluster(nc.Spec.ClusterName).Info("OKD cluster without a pull secret: using the OKD placeholder")
 	default:
 		srcName := nc.Spec.PullSecretRef.Name
 		if srcName == "" {
@@ -1367,15 +1374,15 @@ func (s *StepExecutor) generateISO(ctx context.Context, nc *crd.NestedCluster) e
 	// resolved once and pinned by digest in the status, so a re-run of this
 	// phase installs the same release even after a newer one ships.
 	if nc.Status.ReleaseImage == "" {
-		rel, err := release.Default.Resolve(ctx, nc.Spec.OCPVersion)
+		rel, err := release.Default.ResolveFor(ctx, nc.Spec.Dist(), nc.Spec.OCPVersion)
 		if err != nil {
-			return fmt.Errorf("resolving OpenShift %q: %w", nc.Spec.OCPVersion, err)
+			return fmt.Errorf("resolving %s %q: %w", nc.Spec.Dist().Product(), nc.Spec.OCPVersion, err)
 		}
 		nc.Status.ReleaseVersion = rel.Version
 		nc.Status.ReleaseImage = rel.Image
 		s.updateCRStatus(ctx, nc)
 	}
-	log.Info("installing OpenShift release", "requested", nc.Spec.OCPVersion,
+	log.Info("installing "+nc.Spec.Dist().Product()+" release", "requested", nc.Spec.OCPVersion,
 		"version", nc.Status.ReleaseVersion, "image", nc.Status.ReleaseImage)
 
 	installConfig := installer.GenerateInstallConfig(nc.Spec, hosts, string(pullSecret), string(sshKey))

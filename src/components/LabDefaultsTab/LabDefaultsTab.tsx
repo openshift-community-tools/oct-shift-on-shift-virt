@@ -26,6 +26,7 @@ import {
   TextInput,
 } from '@patternfly/react-core';
 import { fetchOCPVersions } from '../../utils/api';
+import { productName } from '../../utils/distribution';
 import { fetchIPPools, freeAddresses, IPPoolItem } from '../../utils/ippools';
 import {
   DEFAULTS_NAMESPACE,
@@ -73,15 +74,19 @@ const LabDefaultsTab: FC = () => {
 
   useEffect(() => {
     load();
-    fetchOCPVersions()
+    fetchIPPools().then(setPools).catch(() => setPools([]));
+  }, [load]);
+  // Versions follow the quick clusters' distribution (OKD has its own releases).
+  useEffect(() => {
+    setLatestReleases({});
+    fetchOCPVersions(settings.distribution || undefined)
       .then((r) => {
         const { items, latest } = r as { items?: string[]; latest?: Record<string, string> };
         if (items?.length) setVersions(items);
         if (latest) setLatestReleases(latest);
       })
       .catch(() => undefined);
-    fetchIPPools().then(setPools).catch(() => setPools([]));
-  }, [load]);
+  }, [settings.distribution]);
 
   const update = (patch: Partial<LabSettings>) => {
     setSaved(false);
@@ -214,7 +219,17 @@ const LabDefaultsTab: FC = () => {
         <FormGroup label={t('Base domain')} fieldId="lab-domain">
           <TextInput id="lab-domain" value={settings.baseDomain || ''} onChange={(_e, v) => update({ baseDomain: v.trim() })} placeholder="example.com" />
         </FormGroup>
-        <FormGroup label={t('OpenShift version')} fieldId="lab-version">
+        <FormGroup label={t('Distribution of quick clusters')} fieldId="lab-distribution">
+          <FormSelect
+            id="lab-distribution"
+            value={settings.distribution || ''}
+            onChange={(_e, v) => update({ distribution: v || undefined, ocpVersion: undefined })}
+          >
+            <FormSelectOption value="" label={t('OpenShift')} />
+            <FormSelectOption value="OKD" label={t('OKD (community distribution, no Red Hat pull secret needed)')} />
+          </FormSelect>
+        </FormGroup>
+        <FormGroup label={t('{{product}} version', { product: productName(settings.distribution) })} fieldId="lab-version">
           <FormSelect id="lab-version" value={settings.ocpVersion || ''} onChange={(_e, v) => update({ ocpVersion: v })}>
             <FormSelectOption value="" label={t('Select a version')} isDisabled />
             {versions.map((v) => (
