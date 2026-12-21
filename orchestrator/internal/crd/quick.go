@@ -118,6 +118,25 @@ func ApplyQuickOverrides(spec *NestedClusterSpec, o QuickOverrides) []string {
 	return problems
 }
 
+// NoLabPullSecret is the quick-cluster problem for an OpenShift cluster when
+// the lab defaults hold no pull secret (OKD needs none).
+const NoLabPullSecret = "the lab defaults have no pull secret"
+
+// PullSecretProblems recomputes NoLabPullSecret for spec's distribution (an
+// Express clone takes its master's distribution after BuildQuickSpec ran).
+func PullSecretProblems(problems []string, spec NestedClusterSpec, hasPullSecret bool) []string {
+	out := make([]string, 0, len(problems)+1)
+	for _, p := range problems {
+		if p != NoLabPullSecret {
+			out = append(out, p)
+		}
+	}
+	if !hasPullSecret && spec.Dist() != release.OKD {
+		out = append(out, NoLabPullSecret)
+	}
+	return out
+}
+
 // BuildQuickSpec builds a compact 3-node cluster from the lab defaults and the
 // default IP pool's free addresses. Credentials are left empty on purpose:
 // the orchestrator takes them from the lab defaults Secret, so the pull secret
@@ -137,7 +156,7 @@ func BuildQuickSpec(name string, s LabSettings, hasPullSecret bool, pool *IPPool
 	}
 	// OKD needs no Red Hat pull secret (the orchestrator uses OKD's placeholder).
 	if !hasPullSecret && dist != release.OKD {
-		problems = append(problems, "the lab defaults have no pull secret")
+		problems = append(problems, NoLabPullSecret)
 	}
 	// Same minimums as the NestedCluster CRD (masters).
 	if s.MasterCores < 4 || s.MasterMemoryGi < 16 || s.MasterDiskGi < 120 {

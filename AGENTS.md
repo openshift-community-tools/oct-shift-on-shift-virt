@@ -75,6 +75,7 @@ Tuned for nested OpenShift; `TestCreateVMNestedOpenShiftTuning` guards it.
 
 `spec.ocpVersion` is a minor (`5.0`, `4.22`) or an exact version (`4.22.14`, `5.0.0-rc.8`). `internal/release` resolves it through the OpenShift update graph (`RELEASE_GRAPH_URL`, default `api.openshift.com`; `RELEASE_ARCH`, default `amd64`): a minor is the newest GA release in `stable-X.Y`, then `fast-X.Y` (fast-5.0 also lists the 4.22 releases that upgrade into it; those are skipped); an exact version is looked up in stable, fast and candidate. With the graph unreachable only an exact GA version resolves, by tag in `quay.io/openshift-release-dev/ocp-release`. Results are cached 10 minutes.
 
+- **OKD** clusters resolve differently (Quay tags, no graph): see "OKD" below.
 - **Supported minors:** `release.SupportedMinors` = 5.0 and 4.22 (any release of them, e.g. `4.22.14`). `/api/v1/ocp-versions`, the wizard and Lab Defaults offer only these; the create API (400), a new cluster applied with `oc` (Failed before any phase) and the quick-cluster preview refuse other minors. Older minors only appeared to work while every cluster got 4.22.14; add one only with a real install test.
 - **Create API** resolves once and refuses (400) an unknown or unpublished version.
 - **Graph responses** are capped at 8 MiB (`maxGraphResponse`; real channels are ~150 KB).
@@ -82,6 +83,17 @@ Tuned for nested OpenShift; `TestCreateVMNestedOpenShiftTuning` guards it.
 - **WaitBootstrap / WaitInstall** run in the cluster namespace, which has no internet, so they run that payload `installer` image (pulled by the kubelet with `<cluster>-pull-secret`). Clusters whose ISO was generated earlier have no `installerImage` and keep `sos-installer-helper:4.22`.
 - Why: before this the version was whatever `openshift-install` was baked into `sos-installer-helper:4.22` when the image was built, so every cluster got 4.22.14 regardless of the wizard's choice.
 - `GET /api/v1/ocp-versions` returns `items` (minors, newest first) and best-effort `latest` (`{"4.22":"4.22.22"}`) for the wizard and Lab Defaults labels.
+
+## OKD (`spec.distribution`)
+
+A nested cluster runs OpenShift (`distribution` empty or `OpenShift`, the default) or **OKD** (`distribution: OKD`), the community distribution. The field is set at creation and never changes (CEL rule on `spec` in `deploy/crd.yaml`: a cluster's ISO, install state and day-2 operator choice all depend on it). Code: `release.Distribution`, `NestedClusterSpec.Dist()`, `src/utils/distribution.ts`.
+
+- **Releases:** OKD has no usable update graph (`amd64.origin.releases.ci.openshift.org/graph` ignores the channel and lists nightlies), so `release.ResolveFor` lists the tags of `quay.io/okd/scos-release` through Quay's REST API (`filter_tag_name=like:X.Y.`, paged, cached 10 minutes like the graph). A minor is the newest `X.Y.Z-okd-scos.N` tag (early candidates `okd-scos.ec.N` are never picked); an exact `X.Y.Z-okd-scos.N` is that tag. The image is pinned by the tag's manifest digest. `OKD_RELEASE_REPO` overrides the repository (it must be on quay.io: tags are listed through Quay's API). `release.OKDSupportedMinors` = 5.0 and 4.22 (same rule as OpenShift: add a minor only with a real install test). `SupportedFor` refuses an OKD release name for OpenShift and the reverse, so a release is never looked up in the wrong place. `/api/v1/ocp-versions?distribution=OKD` serves the wizard and Lab Defaults.
+- **Pull secret:** optional. With none in the spec, `pullSecretRef` or the lab defaults, CreateSecrets stores OKD's documented placeholder (`crd.OKDPlaceholderPullSecret`); a real pull secret still wins. OpenShift clusters still need one (the wizard and the quick card refuse otherwise).
+- **Install:** the same agent-based flow; the OKD payload carries the installer, the agent-installer images, `network-tools` and the KubeVirt CSI images, all public. GenerateISO logs "installing OKD release".
+- **Nested virtualization:** `configure-virtualization.sh` with `VIRT_DIST=OKD` installs the community **KubeVirt HyperConverged** operator (package `community-kubevirt-hyperconverged`, namespace `kubevirt-hyperconverged`, HyperConverged `kubevirt-hyperconverged`) from whichever catalog offers the package (its default channel). When none does within `OKD_CATALOG_WAIT` (300 s; OKD's default catalogs can need a Red Hat pull secret), it adds the public OperatorHub.io catalog (`operatorhubio-catalog`, `quay.io/operatorhubio/catalog:latest`) and subscribes from it. The OpenShift path is unchanged (`cnv.yaml`, `openshift-cnv`). The UI names it "KubeVirt (community HyperConverged)" for OKD clusters.
+- **Quick clusters and Express:** Lab Defaults `distribution` sets the quick clusters' distribution (its version list follows it); an Express clone inherits its master's distribution (`crd.ApplyMaster`).
+- **Host side:** these are nested OKD clusters on an OpenShift host. Running Shift-on-Shift *on* an OKD host is a separate step.
 
 ## Network self-test (condition `NetworkReady`)
 

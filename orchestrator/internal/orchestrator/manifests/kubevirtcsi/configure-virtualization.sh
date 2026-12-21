@@ -31,7 +31,9 @@ spec: {sourceType: grpc, image: quay.io/operatorhubio/catalog:latest, displayNam
 YAML
     poll 900 pkg_ok || fatal "the community KubeVirt package did not appear in any catalog within 15 minutes (check CatalogSource operatorhubio-catalog in openshift-marketplace)"
   fi
-  read -r src srcns ch <<<"$(pkg)"
+  pm=$(pkg) && [ -n "$pm" ] || fatal "cannot read the community-kubevirt-hyperconverged package manifest"
+  read -r src srcns ch <<<"$pm"
+  [ -n "$src" ] && [ -n "$srcns" ] && [ -n "$ch" ] || fatal "the community-kubevirt-hyperconverged package manifest is incomplete: '$pm'"
   echo "OK community-kubevirt-hyperconverged from catalog $src ($srcns), channel $ch"
   cat <<YAML | $N apply -f - >/dev/null
 apiVersion: v1

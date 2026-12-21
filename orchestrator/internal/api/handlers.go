@@ -292,8 +292,9 @@ func (s *Server) createNestedCluster(ctx context.Context, spec crd.NestedCluster
 			return nil, http.StatusBadRequest, err
 		}
 		if want.Network != spec.Network || want.Masters != spec.Masters || want.StorageClassName != spec.StorageClassName ||
-			*want.Source != *spec.Source || !spec.ExternalAccess.HostRoutes {
-			return nil, http.StatusBadRequest, fmt.Errorf("a clone must keep the master's network, sizing and storage class, and use host routes")
+			*want.Source != *spec.Source || !spec.ExternalAccess.HostRoutes ||
+			want.Dist() != spec.Dist() || want.OCPVersion != spec.OCPVersion {
+			return nil, http.StatusBadRequest, fmt.Errorf("a clone must keep the master's distribution, version, network, sizing and storage class, and use host routes")
 		}
 	}
 	// A second create of the same cluster: say so, before the namespace and

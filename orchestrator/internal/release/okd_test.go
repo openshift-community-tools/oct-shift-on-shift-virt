@@ -14,9 +14,9 @@ import (
 func fakeQuay(t *testing.T, calls *int) *httptest.Server {
 	t.Helper()
 	tags := []quayTag{
-		{"5.0.0-okd-scos.9", "sha256:09"}, {"5.0.0-okd-scos.10", "sha256:10"},
-		{"5.0.0-okd-scos.ec.4", "sha256:e4"}, {"5.0.0-okd-scos.2", "sha256:02"},
-		{"4.22.0-okd-scos.10", "sha256:422"},
+		{"5.0.0-okd-scos.9", "sha256:09", false}, {"5.0.0-okd-scos.10", "sha256:10", false},
+		{"5.0.0-okd-scos.ec.4", "sha256:e4", false}, {"5.0.0-okd-scos.2", "sha256:02", false},
+		{"4.22.0-okd-scos.10", "sha256:422", false}, {"4.22.0-okd-scos.8", "sha256:multi", true},
 	}
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		*calls++
@@ -118,5 +118,20 @@ func TestParseDistribution(t *testing.T) {
 	}
 	if _, err := ParseDistribution("okd"); err == nil {
 		t.Error("lowercase okd must be refused (the CRD enum is case-sensitive)")
+	}
+}
+
+// Older OKD 4.22 tags are multi-arch manifest lists: refused when asked for
+// by name, never picked for a minor.
+func TestResolveOKDRefusesManifestLists(t *testing.T) {
+	calls := 0
+	srv := fakeQuay(t, &calls)
+	defer srv.Close()
+	r := okdResolver(srv)
+	if _, err := r.ResolveFor(context.Background(), OKD, "4.22.0-okd-scos.8"); err == nil || !strings.Contains(err.Error(), "multi-architecture") {
+		t.Fatalf("want multi-architecture refusal, got %v", err)
+	}
+	if rel, err := r.ResolveFor(context.Background(), OKD, "4.22"); err != nil || rel.Version != "4.22.0-okd-scos.10" {
+		t.Fatalf("minor must pick the single-arch .10, got %+v %v", rel, err)
 	}
 }

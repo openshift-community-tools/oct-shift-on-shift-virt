@@ -193,5 +193,9 @@ func (s *Server) applyMasterToPlan(ctx context.Context, plan *quickPlan, master 
 	}
 	if err != nil {
 		plan.Problems = append(plan.Problems, err.Error())
+		return
 	}
+	// The clone runs the master's distribution: an OKD clone needs no pull
+	// secret, an OpenShift clone of lab defaults set to OKD does.
+	plan.Problems = crd.PullSecretProblems(plan.Problems, plan.Spec, plan.hasPullSecret)
 }

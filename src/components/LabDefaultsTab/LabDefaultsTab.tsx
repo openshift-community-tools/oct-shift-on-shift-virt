@@ -78,14 +78,20 @@ const LabDefaultsTab: FC = () => {
   }, [load]);
   // Versions follow the quick clusters' distribution (OKD has its own releases).
   useEffect(() => {
+    // A slower answer for the previous distribution must not overwrite this one.
+    let current = true;
     setLatestReleases({});
     fetchOCPVersions(settings.distribution || undefined)
       .then((r) => {
+        if (!current) return;
         const { items, latest } = r as { items?: string[]; latest?: Record<string, string> };
         if (items?.length) setVersions(items);
         if (latest) setLatestReleases(latest);
       })
       .catch(() => undefined);
+    return () => {
+      current = false;
+    };
   }, [settings.distribution]);
 
   const update = (patch: Partial<LabSettings>) => {

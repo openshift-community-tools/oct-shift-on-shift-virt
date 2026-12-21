@@ -191,7 +191,7 @@ func (s *StepExecutor) configureVirtualization(ctx context.Context, nc *crd.Nest
 			{Name: "INFRA_VSC", Value: vsc},
 			{Name: "NESTED_CPS", Value: string(cps)},
 			{Name: "VIRT_DIST", Value: string(nc.Spec.Dist())},
-		}, 75*time.Minute)
+		}, 105*time.Minute) // the script's waits add up to ~80 min, ~100 on OKD (catalog waits)
 	}
 	if err != nil {
 		log.Error("OpenShift Virtualization not configured (cluster still healthy)", "error", err.Error())

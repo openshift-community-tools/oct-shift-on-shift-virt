@@ -68,16 +68,22 @@ const ClusterBasicsStep: FC<Props> = ({ config, onChange }) => {
   // The versions offered depend on the distribution (OKD releases come from
   // quay.io/okd/scos-release); refetch when it changes.
   useEffect(() => {
+    // A slower answer for the previous distribution must not overwrite this one.
+    let current = true;
     setVersionsLoading(true);
     setLatestReleases({});
     fetchOCPVersions(config.distribution || undefined)
       .then((data: unknown) => {
+        if (!current) return;
         const resp = data as { items?: string[]; latest?: Record<string, string> };
         setOcpVersions(resp.items?.length ? resp.items : FALLBACK_VERSIONS);
         if (resp.latest) setLatestReleases(resp.latest);
       })
-      .catch(() => setOcpVersions(FALLBACK_VERSIONS))
-      .finally(() => setVersionsLoading(false));
+      .catch(() => current && setOcpVersions(FALLBACK_VERSIONS))
+      .finally(() => current && setVersionsLoading(false));
+    return () => {
+      current = false;
+    };
   }, [config.distribution]);
   const product = productName(config.distribution);
 

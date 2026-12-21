@@ -231,6 +231,9 @@ type cachedTags struct {
 type quayTag struct {
 	Name   string `json:"name"`
 	Digest string `json:"manifest_digest"`
+	// ManifestList: a multi-arch tag (older OKD 4.22 releases). Never used:
+	// every install here runs a single-arch payload, as the graph serves.
+	ManifestList bool `json:"is_manifest_list"`
 }
 
 type cachedChannel struct {
@@ -443,6 +446,9 @@ func (r *Resolver) resolveOKD(ctx context.Context, requested string) (Release, e
 		exact := strings.TrimSpace(requested)
 		for _, t := range tags {
 			if t.Name == exact && t.Digest != "" {
+				if t.ManifestList {
+					return Release{}, fmt.Errorf("OKD %s is a multi-architecture image, which Shift-on-Shift Virt does not install: choose a newer %s release", exact, minor)
+				}
 				return Release{Version: t.Name, Image: repo + "@" + t.Digest}, nil
 			}
 		}
@@ -452,7 +458,7 @@ func (r *Resolver) resolveOKD(ctx context.Context, requested string) (Release, e
 	var rel Release
 	for _, t := range tags {
 		v, err := Parse(t.Name)
-		if err != nil || !v.HasPatch || !okdGARe.MatchString(v.Pre) || t.Digest == "" {
+		if err != nil || !v.HasPatch || !okdGARe.MatchString(v.Pre) || t.Digest == "" || t.ManifestList {
 			continue
 		}
 		if v.Major != want.Major || v.Minor != want.Minor {

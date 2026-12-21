@@ -46,3 +46,18 @@ func TestApplyMasterKeepsDistribution(t *testing.T) {
 		t.Fatalf("clone got %q %q, want OKD 5.0", spec.Distribution, spec.OCPVersion)
 	}
 }
+
+// A quick Express clone takes its master's distribution after the lab defaults
+// were checked: the pull secret problem follows the clone, not the lab defaults.
+func TestPullSecretProblemsFollowTheClone(t *testing.T) {
+	okd := NestedClusterSpec{Distribution: "OKD"}
+	if got := PullSecretProblems([]string{NoLabPullSecret, "other"}, okd, false); len(got) != 1 || got[0] != "other" {
+		t.Errorf("OKD clone without a lab pull secret: %v", got)
+	}
+	if got := PullSecretProblems([]string{"other"}, NestedClusterSpec{}, false); len(got) != 2 || got[1] != NoLabPullSecret {
+		t.Errorf("OpenShift clone of OKD lab defaults without a pull secret: %v", got)
+	}
+	if got := PullSecretProblems([]string{NoLabPullSecret}, NestedClusterSpec{}, true); len(got) != 0 {
+		t.Errorf("with a pull secret nothing is missing: %v", got)
+	}
+}
