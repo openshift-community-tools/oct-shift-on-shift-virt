@@ -62,6 +62,17 @@ func (d Distribution) Product() string {
 	return "OpenShift"
 }
 
+// VirtProduct names what "add virtualization" installs in a nested cluster of
+// this distribution: Red Hat's OpenShift Virtualization, or on OKD the
+// community KubeVirt HyperConverged operator. Every user-facing message about
+// nested virtualization uses it.
+func (d Distribution) VirtProduct() string {
+	if d == OKD {
+		return "KubeVirt (community HyperConverged)"
+	}
+	return "OpenShift Virtualization"
+}
+
 // DefaultOKDRepo holds the OKD (SCOS) release payloads. It must be on quay.io:
 // tags are listed through Quay's API.
 const DefaultOKDRepo = "quay.io/okd/scos-release"

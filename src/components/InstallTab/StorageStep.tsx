@@ -232,7 +232,7 @@ const StorageStep: FC<Props> = ({ config, onChange }) => {
         )}
 
         {config.virtualization.enabled && (
-          <Alert variant="warning" isInline title={t('OpenShift Virtualization needs a lot of storage')}>
+          <Alert variant="warning" isInline title={t('{{virt}} needs a lot of storage', { virt: virtProductName(config.distribution) })}>
             {t(
               'It downloads about {{gi}} GiB of operating system boot images into the nested cluster as soon as it is installed, on top of the allowance above. Size the nested nodes for the virtual machines you plan to run as well.',
               { gi: VIRT_BOOT_SOURCES_GI },

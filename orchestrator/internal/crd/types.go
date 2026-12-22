@@ -506,7 +506,7 @@ func (nc *NestedCluster) EnableStorageRefusal(req EnableStorageRequest) string {
 	case req.RestartMode != "" && req.RestartMode != RestartRolling && req.RestartMode != RestartSimultaneous:
 		return fmt.Sprintf("restartMode must be %q or %q", RestartRolling, RestartSimultaneous)
 	case req.Virtualization && nc.Spec.Virtualization.Enabled && nc.ConditionTrue(ConditionVirtualizationReady):
-		return "OpenShift Virtualization is already enabled on this cluster"
+		return nc.Spec.Dist().VirtProduct() + " is already enabled on this cluster"
 	case !req.Virtualization && nc.Spec.StorageWanted() && nc.ConditionTrue(ConditionStorageReady):
 		return "nested storage is already enabled on this cluster"
 	}

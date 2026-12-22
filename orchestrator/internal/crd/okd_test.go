@@ -3,6 +3,8 @@ package crd
 import (
 	"strings"
 	"testing"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // OKD quick clusters need no pull secret (the orchestrator uses OKD's
@@ -59,5 +61,19 @@ func TestPullSecretProblemsFollowTheClone(t *testing.T) {
 	}
 	if got := PullSecretProblems([]string{NoLabPullSecret}, NestedClusterSpec{}, true); len(got) != 0 {
 		t.Errorf("with a pull secret nothing is missing: %v", got)
+	}
+}
+
+func TestEnableStorageRefusalNamesTheVirtProduct(t *testing.T) {
+	nc := &NestedCluster{}
+	nc.Status.Phase = PhaseReady
+	nc.Spec.Distribution = "OKD"
+	nc.Spec.Storage.Enabled, nc.Spec.Virtualization.Enabled = true, true
+	nc.Status.Conditions = []metav1.Condition{
+		{Type: ConditionStorageReady, Status: metav1.ConditionTrue},
+		{Type: ConditionVirtualizationReady, Status: metav1.ConditionTrue},
+	}
+	if got := nc.EnableStorageRefusal(EnableStorageRequest{Virtualization: true}); got != "KubeVirt (community HyperConverged) is already enabled on this cluster" {
+		t.Errorf("OKD refusal = %q", got)
 	}
 }

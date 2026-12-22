@@ -380,7 +380,7 @@ func (e *Engine) reconcile(ctx context.Context, nc *crd.NestedCluster) {
 			log.Error("enable storage failed", "error", err.Error())
 			what := "nested storage"
 			if currentPhase == crd.PhaseEnableVirtualization {
-				what = "OpenShift Virtualization"
+				what = virtProduct(nc)
 			}
 			e.updateStatus(ctx, nc, crd.PhaseReady, "Ready; adding "+what+" failed: "+err.Error())
 			return

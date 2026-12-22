@@ -26,7 +26,7 @@ import {
   TextInput,
 } from '@patternfly/react-core';
 import { fetchOCPVersions } from '../../utils/api';
-import { productName } from '../../utils/distribution';
+import { productName, virtProductName } from '../../utils/distribution';
 import { fetchIPPools, freeAddresses, IPPoolItem } from '../../utils/ippools';
 import {
   DEFAULTS_NAMESPACE,
@@ -328,7 +328,7 @@ const LabDefaultsTab: FC = () => {
             id="lab-nested-virt"
             isChecked={Boolean(settings.nestedVirtualization)}
             onChange={(_e, v) => update({ nestedVirtualization: v, ...(v ? { nestedStorage: true } : {}) })}
-            label={t('Install OpenShift Virtualization in the cluster (needs nested storage)')}
+            label={t('Install {{virt}} in the cluster (needs nested storage)', { virt: virtProductName(settings.distribution) })}
           />
           {(settings.nestedStorage || settings.nestedVirtualization) && (
             <div className="sos-lab-size">
