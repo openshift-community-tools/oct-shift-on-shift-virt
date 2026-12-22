@@ -314,6 +314,7 @@ From 0.8.1 on, Shift-on-Shift Virt is a **module-owned release**: this repositor
 
 - Nested ingress/apps are not exposed through host Routes (the nested router dispatches on Host); use DNS or the bastion desktop.
 - Clusters installed with 0.9.0 or older: masters are not live-migratable until one restart after PostInstall ejects their RWO ISO.
+- OpenShift Virtualization's `GuestFilesystemAlmostOutOfSpace` (warning, plus a critical with no `for`) fires for each master while it runs from the agent ISO: the live root is a read-only, always full `erofs`, and the rule's `file_system_type` exclusions list `squashfs`/`iso9660` but not `erofs`. Harmless; an upstream fix (add `erofs`) belongs in KubeVirt's alert rules. Found by Darin Sorrentino's descheduler test of #44.
 - Re-generating a cluster's ISO (a GenerateISO re-run) needs a CSI driver that deletes a snapshot while volumes restored from it exist (ceph RBD does): GenerateISO deletes `<cluster>-iso-block-snap` and MountISO creates the new ISO's under the same name, so on a driver that refuses, the old one stays terminating and MountISO fails after waiting 3 minutes for it.
 - Live migration of a master holding a hot-plugged nested volume, and online resize through the automated install, are not yet validated (milestone M2 in the maintainers' plan; expected to work, not tested).
 
