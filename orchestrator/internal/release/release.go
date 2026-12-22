@@ -16,12 +16,14 @@ package release
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -232,6 +234,9 @@ type Resolver struct {
 	mu       sync.Mutex
 	cache    map[string]cachedChannel
 	okdCache map[string]cachedTags
+	// okdPlatform caches the single-arch digest picked from a multi-arch
+	// manifest list ("<list digest>/<arch>"); manifests never change.
+	okdPlatform map[string]string
 }
 
 type cachedTags struct {
@@ -242,8 +247,9 @@ type cachedTags struct {
 type quayTag struct {
 	Name   string `json:"name"`
 	Digest string `json:"manifest_digest"`
-	// ManifestList: a multi-arch tag (older OKD 4.22 releases). Never used:
-	// every install here runs a single-arch payload, as the graph serves.
+	// ManifestList: a multi-arch tag (older OKD 4.22 releases). The install
+	// uses its linux/<Arch> image, a regular single-arch release payload
+	// (okdPlatformDigest), as the graph serves for OpenShift.
 	ManifestList bool `json:"is_manifest_list"`
 }
 
@@ -441,7 +447,8 @@ func (r *Resolver) LatestFor(ctx context.Context, d Distribution, minors []strin
 //	"5.0"                newest X.Y.Z-okd-scos.N tag of 5.0 (early candidates skipped)
 //	"5.0.0-okd-scos.10"  that tag
 //
-// The image is pinned by the tag's manifest digest.
+// The image is pinned by digest: the tag's own, or for a multi-arch tag the
+// digest of its linux/<Arch> image (okdPlatformDigest).
 func (r *Resolver) resolveOKD(ctx context.Context, requested string) (Release, error) {
 	want, err := Parse(requested)
 	if err != nil {
@@ -457,34 +464,136 @@ func (r *Resolver) resolveOKD(ctx context.Context, requested string) (Release, e
 		exact := strings.TrimSpace(requested)
 		for _, t := range tags {
 			if t.Name == exact && t.Digest != "" {
-				if t.ManifestList {
-					return Release{}, fmt.Errorf("OKD %s is a multi-architecture image, which Shift-on-Shift Virt does not install: choose a newer %s release", exact, minor)
+				digest, err := r.okdPlatformDigest(ctx, t)
+				if err != nil {
+					return Release{}, fmt.Errorf("OKD %s: %w", exact, err)
 				}
-				return Release{Version: t.Name, Image: repo + "@" + t.Digest}, nil
+				return Release{Version: t.Name, Image: repo + "@" + digest}, nil
 			}
 		}
 		return Release{}, fmt.Errorf("OKD %s is not a published release (no such tag in %s)", exact, repo)
 	}
-	var best *Version
-	var rel Release
+	// GA tags of the minor, newest first; the first with an image for this
+	// architecture wins (a multi-arch tag without one is skipped).
+	type candidate struct {
+		v Version
+		t quayTag
+	}
+	var cands []candidate
 	for _, t := range tags {
 		v, err := Parse(t.Name)
-		if err != nil || !v.HasPatch || !okdGARe.MatchString(v.Pre) || t.Digest == "" || t.ManifestList {
+		if err != nil || !v.HasPatch || !okdGARe.MatchString(v.Pre) || t.Digest == "" {
 			continue
 		}
 		if v.Major != want.Major || v.Minor != want.Minor {
 			continue
 		}
-		if best == nil || Less(*best, v) {
-			vv := v
-			best = &vv
-			rel = Release{Version: t.Name, Image: repo + "@" + t.Digest}
+		cands = append(cands, candidate{v, t})
+	}
+	sort.SliceStable(cands, func(i, j int) bool { return Less(cands[j].v, cands[i].v) })
+	for _, c := range cands {
+		digest, err := r.okdPlatformDigest(ctx, c.t)
+		if errors.Is(err, errNoPlatformImage) {
+			continue
+		}
+		if err != nil {
+			return Release{}, fmt.Errorf("cannot resolve OKD %s: %w", minor, err)
+		}
+		return Release{Version: c.t.Name, Image: repo + "@" + digest}, nil
+	}
+	return Release{}, fmt.Errorf("no OKD %s release is available yet (no X.Y.Z-okd-scos.N tag of %s in %s)", minor, minor, repo)
+}
+
+// errNoPlatformImage: a multi-arch tag has no image for this architecture.
+var errNoPlatformImage = errors.New("no image for this architecture")
+
+// digestRe guards the digest put into the manifest API path.
+var digestRe = regexp.MustCompile(`^sha256:[A-Za-z0-9]+$`)
+
+// okdPlatformDigest is the digest to install for tag t: its own for a
+// single-arch image; for a multi-arch manifest list, the digest of its
+// linux/<Arch> image (read from Quay's manifest API). That image is a regular
+// single-arch release payload. Cached for good: manifests never change.
+func (r *Resolver) okdPlatformDigest(ctx context.Context, t quayTag) (string, error) {
+	if !t.ManifestList {
+		return t.Digest, nil
+	}
+	arch := r.Arch
+	if arch == "" {
+		arch = "amd64"
+	}
+	key := t.Digest + "/" + arch
+	r.mu.Lock()
+	if d, ok := r.okdPlatform[key]; ok {
+		r.mu.Unlock()
+		return d, nil
+	}
+	r.mu.Unlock()
+	if !digestRe.MatchString(t.Digest) {
+		return "", fmt.Errorf("tag %s has an unexpected digest %q", t.Name, t.Digest)
+	}
+	path, err := quayRepoPath(r.OKDRepo)
+	if err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		strings.TrimSuffix(r.QuayAPI, "/")+"/repository/"+path+"/manifest/"+t.Digest, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := r.HTTP.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("reading the manifest list of %s: %w", t.Name, err)
+	}
+	raw, rerr := io.ReadAll(io.LimitReader(resp.Body, maxGraphResponse+1))
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("reading the manifest list of %s: HTTP %d", t.Name, resp.StatusCode)
+	}
+	if rerr != nil || len(raw) > maxGraphResponse {
+		return "", fmt.Errorf("reading the manifest list of %s: response unreadable or too large", t.Name)
+	}
+	var body struct {
+		ManifestData string `json:"manifest_data"`
+	}
+	var list struct {
+		Manifests []struct {
+			Digest   string `json:"digest"`
+			Platform struct {
+				OS           string `json:"os"`
+				Architecture string `json:"architecture"`
+			} `json:"platform"`
+		} `json:"manifests"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		return "", fmt.Errorf("decoding the manifest list of %s: %w", t.Name, err)
+	}
+	if err := json.Unmarshal([]byte(body.ManifestData), &list); err != nil {
+		return "", fmt.Errorf("decoding the manifest list of %s: %w", t.Name, err)
+	}
+	for _, m := range list.Manifests {
+		if m.Platform.OS == "linux" && m.Platform.Architecture == arch && digestRe.MatchString(m.Digest) {
+			r.mu.Lock()
+			if r.okdPlatform == nil {
+				r.okdPlatform = map[string]string{}
+			}
+			r.okdPlatform[key] = m.Digest
+			r.mu.Unlock()
+			return m.Digest, nil
 		}
 	}
-	if best == nil {
-		return Release{}, fmt.Errorf("no OKD %s release is available yet (no X.Y.Z-okd-scos.N tag of %s in %s)", minor, minor, repo)
+	return "", fmt.Errorf("%w: the multi-architecture image %s has no linux/%s image", errNoPlatformImage, t.Name, arch)
+}
+
+// quayRepoPath turns quay.io/<org>/<repo> into <org>/<repo> for Quay's API.
+func quayRepoPath(repo string) (string, error) {
+	repo = strings.TrimSuffix(repo, "/")
+	path, ok := strings.CutPrefix(repo, "quay.io/")
+	if !ok || strings.Count(path, "/") != 1 {
+		return "", fmt.Errorf("OKD_RELEASE_REPO %q must be a quay.io/<org>/<repo> repository", repo)
 	}
-	return rel, nil
+	return path, nil
 }
 
 // okdTags lists the release repository's active tags of a minor ("5.0.*"),
@@ -498,9 +607,9 @@ func (r *Resolver) okdTags(ctx context.Context, minor string) ([]quayTag, error)
 	r.mu.Unlock()
 
 	repo := strings.TrimSuffix(r.OKDRepo, "/")
-	path, ok := strings.CutPrefix(repo, "quay.io/")
-	if !ok || strings.Count(path, "/") != 1 {
-		return nil, fmt.Errorf("OKD_RELEASE_REPO %q must be a quay.io/<org>/<repo> repository", repo)
+	path, err := quayRepoPath(repo)
+	if err != nil {
+		return nil, err
 	}
 	var all []quayTag
 	for page := 1; page <= 20; page++ {
