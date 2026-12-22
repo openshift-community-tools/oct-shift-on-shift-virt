@@ -222,19 +222,22 @@ func (s *StepExecutor) createSecrets(ctx context.Context, nc *crd.NestedCluster)
 		// the NestedCluster object (anyone who can read clusters could read
 		// it). Later phases read the Secret, not the spec.
 		s.clearSpecPullSecret(ctx, nc)
+	case nc.Spec.PullSecretRef.Name == "" && nc.Spec.Dist() == release.OKD:
+		// OKD's release images are public. The installer still wants a pull
+		// secret, so OKD clusters without an explicit one get OKD's documented
+		// placeholder. Never the lab default: that is the Red Hat pull secret
+		// kept for OpenShift clusters, and Red Hat registry credentials have
+		// no place in a community cluster.
+		if err := s.client.CreatePullSecret(ctx, ns, pullSecretNameFor(nc), crd.OKDPlaceholderPullSecret); err != nil {
+			return fmt.Errorf("creating the OKD placeholder pull secret: %w", err)
+		}
+		s.logger.WithCluster(nc.Spec.ClusterName).Info("OKD cluster without an explicit pull secret: using the OKD placeholder")
 	case nc.Spec.PullSecretRef.Name == "" && labPull != "":
 		// Lab defaults: the pull secret admins stored once.
 		if err := s.client.CreatePullSecret(ctx, ns, pullSecretNameFor(nc), labPull); err != nil {
 			return fmt.Errorf("creating pull secret from lab defaults: %w", err)
 		}
 		s.logger.WithCluster(nc.Spec.ClusterName).Info("pull secret taken from the lab defaults")
-	case nc.Spec.PullSecretRef.Name == "" && nc.Spec.Dist() == release.OKD:
-		// OKD's release images are public. The installer still wants a pull
-		// secret, so OKD clusters without one get OKD's documented placeholder.
-		if err := s.client.CreatePullSecret(ctx, ns, pullSecretNameFor(nc), crd.OKDPlaceholderPullSecret); err != nil {
-			return fmt.Errorf("creating the OKD placeholder pull secret: %w", err)
-		}
-		s.logger.WithCluster(nc.Spec.ClusterName).Info("OKD cluster without a pull secret: using the OKD placeholder")
 	default:
 		srcName := nc.Spec.PullSecretRef.Name
 		if srcName == "" {

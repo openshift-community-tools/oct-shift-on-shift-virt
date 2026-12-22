@@ -458,7 +458,6 @@
   "Select the {{product}} version to deploy": "Select the {{product}} version to deploy",
   "{{product}} {{version}} (currently {{release}})": "{{product}} {{version}} (currently {{release}})",
   "Optional for OKD": "Optional for OKD",
-  "OKD needs no pull secret: its release images are public. Paste one only if the cluster must pull from a private registry. ": "OKD needs no pull secret: its release images are public. Paste one only if the cluster must pull from a private registry. ",
   "3 nodes × {{cores}} vCPU / {{mem}} GiB / {{disk}} GiB · {{product}} {{ver}} · {{domain}} · API {{api}} · Ingress {{ingress}} · pool {{pool}}": "3 nodes × {{cores}} vCPU / {{mem}} GiB / {{disk}} GiB · {{product}} {{ver}} · {{domain}} · API {{api}} · Ingress {{ingress}} · pool {{pool}}",
   "nested storage + {{virt}}": "nested storage + {{virt}}",
   "{{virt}} in the nested cluster": "{{virt}} in the nested cluster",
@@ -467,5 +466,6 @@
   "OKD (community distribution, no Red Hat pull secret needed)": "OKD (community distribution, no Red Hat pull secret needed)",
   "{{product}} version": "{{product}} version",
   "Add {{virt}}": "Add {{virt}}",
-  "{{virt}} keeps its virtual machine disks on nested storage, so nested storage is configured first (a StorageClass inside {{cluster}} backed by host storage).": "{{virt}} keeps its virtual machine disks on nested storage, so nested storage is configured first (a StorageClass inside {{cluster}} backed by host storage)."
+  "{{virt}} keeps its virtual machine disks on nested storage, so nested storage is configured first (a StorageClass inside {{cluster}} backed by host storage).": "{{virt}} keeps its virtual machine disks on nested storage, so nested storage is configured first (a StorageClass inside {{cluster}} backed by host storage).",
+  "OKD needs no pull secret: its release images are public, and the lab default pull secret (for OpenShift clusters) is not used. Paste one only if the cluster must pull from a private registry.": "OKD needs no pull secret: its release images are public, and the lab default pull secret (for OpenShift clusters) is not used. Paste one only if the cluster must pull from a private registry."
 }

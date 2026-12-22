@@ -43,10 +43,10 @@ const CredentialsStep: FC<Props> = ({ config, onChange, labDefaults }) => {
           rows={6}
           resizeOrientation="vertical"
           placeholder={
-            labDefaults?.pullSecretSet
-              ? t('Leave empty to use the lab default pull secret')
-              : okd
-                ? t('Optional for OKD')
+            okd
+              ? t('Optional for OKD')
+              : labDefaults?.pullSecretSet
+                ? t('Leave empty to use the lab default pull secret')
                 : '{"auths":{"cloud.openshift.com":{"auth":"..."},...}}'
           }
         />
@@ -55,18 +55,20 @@ const CredentialsStep: FC<Props> = ({ config, onChange, labDefaults }) => {
             <HelperTextItem variant={pullErr ? 'error' : 'default'}>
               {pullErr || (
                 <>
-                  {labDefaults?.pullSecretSet
-                    ? t('Leave empty to use the lab default, or paste a pull secret for this cluster only. ')
-                    : okd
-                      ? t('OKD needs no pull secret: its release images are public. Paste one only if the cluster must pull from a private registry. ')
+                  {okd
+                    ? t('OKD needs no pull secret: its release images are public, and the lab default pull secret (for OpenShift clusters) is not used. Paste one only if the cluster must pull from a private registry.')
+                    : labDefaults?.pullSecretSet
+                      ? t('Leave empty to use the lab default, or paste a pull secret for this cluster only. ')
                       : t('Paste your Red Hat pull secret JSON. ')}
-                  <a
-                    href="https://console.redhat.com/openshift/install/metal/agent-based"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    {t('Get your pull secret from Red Hat')}
-                  </a>
+                  {!okd && (
+                    <a
+                      href="https://console.redhat.com/openshift/install/metal/agent-based"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      {t('Get your pull secret from Red Hat')}
+                    </a>
+                  )}
                 </>
               )}
             </HelperTextItem>
