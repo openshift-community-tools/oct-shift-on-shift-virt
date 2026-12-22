@@ -226,13 +226,14 @@ func (c *Client) CloneSnapshotToNamespace(ctx context.Context, dstNs, dstSnapsho
 // CreatePVCFromSnapshot creates a Block-mode PVC restored from a VolumeSnapshot,
 // with annotations set in the same request (nothing to lose to a conflict).
 //
-// RWO by design, unlike the VM root disks. This is the agent ISO cdrom: it is
-// read-only, it is ejected from the VM template by PostInstall, and it is not
-// worth an RWX volume. The consequence is explicit — while the ISO is still
-// attached the VM is not live-migratable; masters become migratable once the
-// cdrom is gone.
+// This is the agent ISO cdrom. It is RWX, like the VM root disks on the same
+// class, so a node VM is live-migratable for the whole install. Up to 0.9.0 it
+// was RWO: a VM with the ISO attached could not migrate, so an eviction (a
+// host drain, or the Kube Descheduler's KubeVirtRelieveAndMigrate profile)
+// restarted it, killing the bootstrap host or a master mid-install. With
+// LiveMigrateIfPossible an eviction now migrates it instead.
 func (c *Client) CreatePVCFromSnapshot(ctx context.Context, namespace, name, snapshotName, storageClassName, size string, annotations map[string]string) error {
-	return c.createPVCFromSnapshot(ctx, namespace, name, snapshotName, storageClassName, size, []string{"ReadWriteOnce"}, nil, annotations)
+	return c.createPVCFromSnapshot(ctx, namespace, name, snapshotName, storageClassName, size, []string{"ReadWriteMany"}, nil, annotations)
 }
 
 // CreatePVCFromSnapshotModes is CreatePVCFromSnapshot with explicit access

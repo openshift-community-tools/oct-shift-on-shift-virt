@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/OOsemka/oct-shift-on-shift-virt/orchestrator/internal/crd"
+	"github.com/OOsemka/oct-shift-on-shift-virt/orchestrator/internal/k8s"
 	"golang.org/x/crypto/bcrypt"
 
 	batchv1 "k8s.io/api/batch/v1"
@@ -619,7 +620,8 @@ func (s *StepExecutor) startExpressJob(ctx context.Context, nc *crd.NestedCluste
 	job := &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{Name: jobName, Namespace: ns, Labels: labels},
 		Spec: batchv1.JobSpec{
-			BackoffLimit: &backoff, ActiveDeadlineSeconds: &deadline,
+			PodFailurePolicy: k8s.RetryEvictedPods(),
+			BackoffLimit:     &backoff, ActiveDeadlineSeconds: &deadline,
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{Labels: labels},
 				Spec: corev1.PodSpec{
@@ -868,8 +870,9 @@ func (s *StepExecutor) CheckIsolation(ctx context.Context, nc *crd.NestedCluster
 	if err != nil {
 		return
 	}
+	complete, failed := k8s.JobOutcome(job)
 	switch {
-	case job.Status.Succeeded > 0:
+	case complete:
 		logs, _ := s.client.JobPodLogs(ctx, ns, name)
 		if strings.Contains(logs, "ISOLATED_OK") {
 			setCondition(nc, conditionIsolated, metav1.ConditionTrue, "Isolated",
@@ -877,7 +880,7 @@ func (s *StepExecutor) CheckIsolation(ctx context.Context, nc *crd.NestedCluster
 		} else {
 			setCondition(nc, conditionIsolated, metav1.ConditionFalse, "IsolationIncomplete", "isolation job ended without ISOLATED_OK")
 		}
-	case job.Status.Failed > 0:
+	case failed:
 		logs, _ := s.client.JobPodLogs(ctx, ns, name)
 		msg := "isolation job failed"
 		if f := lastFatal(logs); f != "" {
@@ -889,7 +892,7 @@ func (s *StepExecutor) CheckIsolation(ctx context.Context, nc *crd.NestedCluster
 	}
 	s.updateCRStatus(ctx, nc)
 	s.logger.WithCluster(nc.Spec.ClusterName).WithComponent("express").Info("isolation finished",
-		"succeeded", job.Status.Succeeded > 0)
+		"succeeded", complete)
 }
 
 // deleteSharedSnapshotContents removes a clone's shared golden snapshots and

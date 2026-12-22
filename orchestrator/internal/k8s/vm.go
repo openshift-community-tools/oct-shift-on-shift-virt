@@ -183,10 +183,13 @@ func (c *Client) CreateVM(ctx context.Context, params VMCreateParams) (string, e
 								"pod":  map[string]interface{}{},
 							},
 						},
-						// Migrate on host drains once the VM is migratable
-						// (after the post-install restart ejects the ISO);
-						// before that, behave as None instead of blocking the
-						// drain, which a cluster-wide LiveMigrate default does.
+						// Migrate on an eviction (host drain, descheduler)
+						// whenever the VM is migratable: its disks and the ISO
+						// cdrom are RWX Block, so that is from the first boot
+						// (clusters installed with 0.9.0 or older have an RWO ISO:
+						// migratable after the post-install restart ejects
+						// it). A VM that cannot migrate is restarted instead
+						// of blocking the drain, which LiveMigrate would do.
 						"evictionStrategy": "LiveMigrateIfPossible",
 						"affinity":         spreadAffinity(params.ClusterName, params.Role),
 						"volumes": []interface{}{

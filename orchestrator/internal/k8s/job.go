@@ -68,6 +68,43 @@ func (c *Client) CreateJob(ctx context.Context, job *batchv1.Job) error {
 	return nil
 }
 
+// RetryEvictedPods is the pod failure policy of every Job the orchestrator
+// runs. A pod removed by a disruption (an eviction through the Eviction API by
+// a node drain or the Kube Descheduler, a preemption, a taint) carries the
+// DisruptionTarget condition. Such a failure does not count against
+// backoffLimit: the Job starts the pod again, and the orchestrator's wait sees
+// one Job either way. Without it, one eviction failed the Jobs with
+// backoffLimit 0 and two failed the rest. Every script these Jobs run starts
+// over safely (phases re-run from the start the same way), and the policy
+// needs restartPolicy Never, which they all use.
+func RetryEvictedPods() *batchv1.PodFailurePolicy {
+	return &batchv1.PodFailurePolicy{Rules: []batchv1.PodFailurePolicyRule{{
+		Action: batchv1.PodFailurePolicyActionIgnore,
+		OnPodConditions: []batchv1.PodFailurePolicyOnPodConditionsPattern{{
+			Type:   corev1.DisruptionTarget,
+			Status: corev1.ConditionTrue,
+		}},
+	}}}
+}
+
+// JobOutcome reads a Job's Complete and Failed conditions: the Job's verdict
+// after its retries, which a failed-pod count is not (a pod that failed and was
+// started again, or an evicted pod under RetryEvictedPods, is no verdict).
+func JobOutcome(job *batchv1.Job) (complete, failed bool) {
+	for _, cond := range job.Status.Conditions {
+		if cond.Status != corev1.ConditionTrue {
+			continue
+		}
+		switch cond.Type {
+		case batchv1.JobComplete:
+			complete = true
+		case batchv1.JobFailed:
+			failed = true
+		}
+	}
+	return complete, failed
+}
+
 func (c *Client) WaitForJobCompletion(ctx context.Context, namespace, name string, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	for {
@@ -132,8 +169,15 @@ func (c *Client) getJobPodLogs(ctx context.Context, namespace, jobName string) s
 	if err != nil || len(pods.Items) == 0 {
 		return "(no logs available)"
 	}
+	// The newest pod: an evicted one that was started again may come first.
+	latest := pods.Items[0]
+	for _, p := range pods.Items[1:] {
+		if p.CreationTimestamp.After(latest.CreationTimestamp.Time) {
+			latest = p
+		}
+	}
 	tailLines := int64(50)
-	logs, err := c.Clientset.CoreV1().Pods(namespace).GetLogs(pods.Items[0].Name, &corev1.PodLogOptions{
+	logs, err := c.Clientset.CoreV1().Pods(namespace).GetLogs(latest.Name, &corev1.PodLogOptions{
 		TailLines: &tailLines,
 	}).Do(ctx).Raw()
 	if err != nil {

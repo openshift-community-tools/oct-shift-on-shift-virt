@@ -230,6 +230,7 @@ func (s *StepExecutor) configureBastionDNS(ctx context.Context, nc *crd.NestedCl
 	job := &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{Name: jobName, Namespace: clusterNs, Labels: labels},
 		Spec: batchv1.JobSpec{
+			PodFailurePolicy:        k8s.RetryEvictedPods(),
 			BackoffLimit:            &backoff,
 			ActiveDeadlineSeconds:   &deadline,
 			TTLSecondsAfterFinished: &ttl,
