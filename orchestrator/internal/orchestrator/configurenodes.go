@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/OOsemka/oct-shift-on-shift-virt/orchestrator/internal/crd"
+	"github.com/OOsemka/oct-shift-on-shift-virt/orchestrator/internal/k8s"
 
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
@@ -187,6 +188,7 @@ func (s *StepExecutor) configureNodes(ctx context.Context, nc *crd.NestedCluster
 			},
 		},
 		Spec: batchv1.JobSpec{
+			PodFailurePolicy:        k8s.RetryEvictedPods(),
 			BackoffLimit:            &backoffLimit,
 			ActiveDeadlineSeconds:   &deadlineSec,
 			TTLSecondsAfterFinished: &ttl,

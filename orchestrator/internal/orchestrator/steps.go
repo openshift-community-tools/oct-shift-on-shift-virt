@@ -1481,6 +1481,7 @@ func (s *StepExecutor) generateISO(ctx context.Context, nc *crd.NestedCluster) e
 			},
 		},
 		Spec: batchv1.JobSpec{
+			PodFailurePolicy:      k8s.RetryEvictedPods(),
 			BackoffLimit:          &backoffLimit,
 			ActiveDeadlineSeconds: &deadline,
 			Template: corev1.PodTemplateSpec{
@@ -2058,6 +2059,7 @@ func (s *StepExecutor) convertISOToBlock(ctx context.Context, namespace, srcPVC,
 			},
 		},
 		Spec: batchv1.JobSpec{
+			PodFailurePolicy:      k8s.RetryEvictedPods(),
 			BackoffLimit:          &backoffLimit,
 			ActiveDeadlineSeconds: &deadline,
 			Template: corev1.PodTemplateSpec{
@@ -2144,6 +2146,7 @@ func (s *StepExecutor) wipeRootdiskBoot(ctx context.Context, namespace, nodeName
 			},
 		},
 		Spec: batchv1.JobSpec{
+			PodFailurePolicy:      k8s.RetryEvictedPods(),
 			BackoffLimit:          &backoffLimit,
 			ActiveDeadlineSeconds: &deadline,
 			Template: corev1.PodTemplateSpec{
@@ -2288,6 +2291,7 @@ func (s *StepExecutor) waitBootstrap(ctx context.Context, nc *crd.NestedCluster)
 			},
 		},
 		Spec: batchv1.JobSpec{
+			PodFailurePolicy:      k8s.RetryEvictedPods(),
 			BackoffLimit:          &backoffLimit,
 			ActiveDeadlineSeconds: &deadline,
 			Template: corev1.PodTemplateSpec{
@@ -2423,6 +2427,7 @@ func (s *StepExecutor) waitInstall(ctx context.Context, nc *crd.NestedCluster) e
 			},
 		},
 		Spec: batchv1.JobSpec{
+			PodFailurePolicy:      k8s.RetryEvictedPods(),
 			BackoffLimit:          &backoffLimit,
 			ActiveDeadlineSeconds: &deadline,
 			Template: corev1.PodTemplateSpec{
@@ -2805,6 +2810,7 @@ func (s *StepExecutor) readFileFromPVC(ctx context.Context, namespace, pvcName, 
 			Namespace: namespace,
 		},
 		Spec: batchv1.JobSpec{
+			PodFailurePolicy:      k8s.RetryEvictedPods(),
 			BackoffLimit:          &backoffLimit,
 			ActiveDeadlineSeconds: &deadline,
 			Template: corev1.PodTemplateSpec{
