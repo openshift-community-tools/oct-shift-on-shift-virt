@@ -22,11 +22,13 @@ okd_subscription() {
   pkg_ok() { [ -n "$(pkg)" ]; }
   # OKD_CATALOG_WAIT: how long the default catalogs get to offer the package (tests shorten it).
   if ! poll "${OKD_CATALOG_WAIT:-300}" pkg_ok; then
-    echo "OK no catalog offers community-kubevirt-hyperconverged; adding the OperatorHub.io catalog"
+    # It stays in the nested cluster and follows :latest (with the Automatic
+    # approval below, the operator upgrades as OperatorHub.io publishes).
+    echo "OK no catalog offers community-kubevirt-hyperconverged; adding the OperatorHub.io catalog (quay.io/operatorhubio/catalog:latest)"
     cat <<YAML | $N apply -f - >/dev/null
 apiVersion: operators.coreos.com/v1alpha1
 kind: CatalogSource
-metadata: {name: operatorhubio-catalog, namespace: openshift-marketplace}
+metadata: {name: operatorhubio-catalog, namespace: openshift-marketplace, labels: {app.kubernetes.io/created-by: oct-shift-on-shift-virt}}
 spec: {sourceType: grpc, image: quay.io/operatorhubio/catalog:latest, displayName: Community Operators (OperatorHub.io), publisher: OperatorHub.io}
 YAML
     poll 900 pkg_ok || fatal "the community KubeVirt package did not appear in any catalog within 15 minutes (check CatalogSource operatorhubio-catalog in openshift-marketplace)"

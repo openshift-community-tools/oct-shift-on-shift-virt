@@ -69,7 +69,7 @@ Each phase is idempotent and the current phase is stored on the resource, so the
 Two checkboxes on the wizard's Storage step:
 
 - **Persistent storage for the nested cluster** — installs the KubeVirt CSI driver in split mode. The nested cluster gets a default `kubevirt-csi` StorageClass. Each nested PVC becomes a DataVolume on the host StorageClass you pick, hot-plugged into the node VM that needs it.
-- **OpenShift Virtualization in the nested cluster** — also installs OpenShift Virtualization from `redhat-operators` and points CDI at `kubevirt-csi`. Implies storage.
+- **OpenShift Virtualization in the nested cluster** — also installs OpenShift Virtualization from `redhat-operators` and points CDI at `kubevirt-csi`. Implies storage. On **OKD** clusters it installs the community KubeVirt HyperConverged operator instead, from the cluster's own catalogs (`community-operators` on OKD 5.0 and 4.22). If no catalog offers it, Shift-on-Shift adds the public OperatorHub.io catalog (`operatorhubio-catalog`, `quay.io/operatorhubio/catalog:latest`), which stays in the nested cluster. Both subscriptions use Automatic approval, so the operator upgrades as its catalog publishes new versions; set the Subscription to Manual to hold upgrades (re-runs keep that).
 
 Requirements on the host:
 
