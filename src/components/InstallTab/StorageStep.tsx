@@ -21,11 +21,16 @@ import {
   DataDiskSet,
   NestedStorageConfig,
   NodeRole,
+  ODF_MIN_CPU,
+  ODF_MIN_MEMORY_GI,
   dataDiskGi,
   defaultDataDiskRoles,
   effectiveDataDisks,
   nodeRoleCounts,
+  odfCapacity,
+  odfRoles,
 } from './types';
+import { isOKD } from '../../utils/distribution';
 
 const I18N = 'plugin__oct-shift-on-shift-virt';
 
@@ -140,6 +145,7 @@ const StorageStep: FC<Props> = ({ config, onChange }) => {
     infra: t('Infra nodes ({{n}})', { n: roleCounts.infra }),
   };
   const nodesWithDisks = disks.roles.reduce((n, r) => n + roleCounts[r], 0);
+  const odf = odfCapacity(config);
   const diskClass = disks.storageClassName || config.storageClassName;
   const diskRwx = diskClass
     ? supportsRwxBlock(Array.isArray(storageProfiles) ? storageProfiles : [], diskClass)
@@ -282,7 +288,9 @@ const StorageStep: FC<Props> = ({ config, onChange }) => {
             'Blank disks attached to the nested nodes, for a storage system you install there, such as ODF, Rook or Portworx. Shift-on-Shift puts nothing on them. Works with or without the nested storage above.',
           )}
           isChecked={dataOn}
-          onChange={(_e, checked) => onChange({ dataDisks: checked ? [disks] : [] })}
+          onChange={(_e, checked) =>
+            onChange({ dataDisks: checked ? [disks] : [], ...(checked ? {} : { odf: { enabled: false } }) })
+          }
         />
         {dataOn && (
           <>
@@ -352,9 +360,41 @@ const StorageStep: FC<Props> = ({ config, onChange }) => {
                 )}
               </Alert>
             )}
-            {nodesWithDisks > 0 && nodesWithDisks < 3 && (
+            {nodesWithDisks > 0 && nodesWithDisks < 3 && !config.odf.enabled && (
               <Alert variant="info" isInline title={t('ODF needs at least 3 nodes with data disks')}>
                 {t('Other storage systems may run with fewer; check their requirements.')}
+              </Alert>
+            )}
+            <Checkbox
+              id="odf"
+              label={t('Install OpenShift Data Foundation on these disks')}
+              description={
+                isOKD(config.distribution)
+                  ? t('ODF comes from the Red Hat catalog, so it is for OpenShift clusters; on OKD, install Rook on the data disks yourself.')
+                  : t(
+                      'Installs the Local Storage Operator and ODF (lean profile) in the nested cluster, and makes every data disk an OSD. Takes about 30-45 minutes after the install.',
+                    )
+              }
+              isDisabled={isOKD(config.distribution)}
+              isChecked={config.odf.enabled && !isOKD(config.distribution)}
+              onChange={(_e, checked) => onChange({ odf: { enabled: checked } })}
+            />
+            {config.odf.enabled && odf.nodes < 3 && (
+              <Alert variant="danger" isInline title={t('ODF needs data disks on at least 3 nodes it can run on')}>
+                {t('ODF runs on the {{roles}}; {{n}} of them get data disks here.', {
+                  roles: odfRoles(config)
+                    .map((r) => roleLabels[r])
+                    .join(', '),
+                  n: odf.nodes,
+                })}
+              </Alert>
+            )}
+            {config.odf.enabled && odf.nodes >= 3 && (odf.cpu < ODF_MIN_CPU || odf.memoryGi < ODF_MIN_MEMORY_GI) && (
+              <Alert variant="warning" isInline title={t('Small for ODF')}>
+                {t(
+                  'ODF (lean profile) needs at least {{cpu}} vCPU and {{mem}} GiB of memory in total on its nodes, on top of what OpenShift uses; these have {{haveCpu}} vCPU and {{haveMem}} GiB. Give the nodes more on the VM Sizing step.',
+                  { cpu: ODF_MIN_CPU, mem: ODF_MIN_MEMORY_GI, haveCpu: odf.cpu, haveMem: odf.memoryGi },
+                )}
               </Alert>
             )}
           </>

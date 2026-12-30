@@ -299,6 +299,15 @@ spec:
                   properties:
                     enabled:
                       type: boolean
+                odf:
+                  type: object
+                  description: >-
+                    Install OpenShift Data Foundation in the nested cluster on its data disks (OpenShift only; needs
+                    data disks on at least 3 schedulable nodes). The Local Storage Operator turns the disks into PVs
+                    by their by-id paths, and a StorageCluster (lean profile) makes each one an OSD.
+                  properties:
+                    enabled:
+                      type: boolean
                 dataDisks:
                   type: array
                   maxItems: 4
@@ -481,6 +490,8 @@ spec:
                     - EnableStorage
                     - EnableVirtualization
                     - AddDataDisks
+                    - ConfigureODF
+                    - EnableODF
                     - CloneVMs
                     - WaitCloneAPI
                     - Sanitize

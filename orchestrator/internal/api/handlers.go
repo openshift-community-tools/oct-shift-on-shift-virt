@@ -91,6 +91,7 @@ func (s *Server) Routes() []Route {
 		{"POST /api/v1/clusters/{name}/refresh-master", s.refreshMaster},
 		{"POST /api/v1/clusters/{name}/enable-storage", s.enableStorage},
 		{"POST /api/v1/clusters/{name}/data-disks", s.addDataDisks},
+		{"POST /api/v1/clusters/{name}/enable-odf", s.enableODF},
 		{"GET /api/v1/clusters/{name}/logs", s.getClusterLogs},
 		{"POST /api/v1/clusters/preview-config", s.previewConfig},
 		{"GET /api/v1/storageclasses", s.listStorageClasses},
@@ -327,6 +328,9 @@ func (s *Server) createNestedCluster(ctx context.Context, spec crd.NestedCluster
 	// Data disks fit the node layout; their roles are written out (the
 	// default follows the workers, so the stored spec says what it means).
 	if err := spec.ValidateDataDisks(); err != nil {
+		return nil, http.StatusBadRequest, err
+	}
+	if err := spec.ValidateODF(); err != nil {
 		return nil, http.StatusBadRequest, err
 	}
 	spec.DataDisks = spec.DataDisksWithRoles()

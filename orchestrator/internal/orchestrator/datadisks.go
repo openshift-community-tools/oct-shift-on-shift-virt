@@ -136,5 +136,7 @@ func (s *StepExecutor) AddDataDisks(ctx context.Context, nc *crd.NestedCluster) 
 	setCondition(nc, crd.ConditionDataDisksReady, metav1.ConditionTrue, "Attached", summary)
 	s.updateCRStatus(ctx, nc)
 	log.Info("data disks attached", "disks", summary)
-	return nil
+	// With ODF the new disks become OSDs: the LocalVolumes get their paths and
+	// the device set grows (non-fatal, ODFReady reports it).
+	return s.configureODF(ctx, nc)
 }

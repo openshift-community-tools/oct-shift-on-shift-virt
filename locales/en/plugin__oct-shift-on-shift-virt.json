@@ -501,5 +501,17 @@
   "The {{n}} node(s) that get disks are stopped and started together: their workloads are unavailable until they have booted again.": "The {{n}} node(s) that get disks are stopped and started together: their workloads are unavailable until they have booted again.",
   "The {{n}} nodes that get disks are drained and restarted one at a time (about 5 minutes each).": "The {{n}} nodes that get disks are drained and restarted one at a time (about 5 minutes each).",
   "I understand that these nodes of {{cluster}} will restart": "I understand that these nodes of {{cluster}} will restart",
-  "Add disks": "Add disks"
+  "Add disks": "Add disks",
+  "ODF needs data disks on at least 3 nodes it can run on (Storage step).": "ODF needs data disks on at least 3 nodes it can run on (Storage step).",
+  "OpenShift Data Foundation (lean profile) is installed on them after the cluster is ready.": "OpenShift Data Foundation (lean profile) is installed on them after the cluster is ready.",
+  "Install OpenShift Data Foundation on these disks": "Install OpenShift Data Foundation on these disks",
+  "ODF comes from the Red Hat catalog, so it is for OpenShift clusters; on OKD, install Rook on the data disks yourself.": "ODF comes from the Red Hat catalog, so it is for OpenShift clusters; on OKD, install Rook on the data disks yourself.",
+  "Installs the Local Storage Operator and ODF (lean profile) in the nested cluster, and makes every data disk an OSD. Takes about 30-45 minutes after the install.": "Installs the Local Storage Operator and ODF (lean profile) in the nested cluster, and makes every data disk an OSD. Takes about 30-45 minutes after the install.",
+  "ODF needs data disks on at least 3 nodes it can run on": "ODF needs data disks on at least 3 nodes it can run on",
+  "ODF runs on the {{roles}}; {{n}} of them get data disks here.": "ODF runs on the {{roles}}; {{n}} of them get data disks here.",
+  "Small for ODF": "Small for ODF",
+  "ODF (lean profile) needs at least {{cpu}} vCPU and {{mem}} GiB of memory in total on its nodes, on top of what OpenShift uses; these have {{haveCpu}} vCPU and {{haveMem}} GiB. Give the nodes more on the VM Sizing step.": "ODF (lean profile) needs at least {{cpu}} vCPU and {{mem}} GiB of memory in total on its nodes, on top of what OpenShift uses; these have {{haveCpu}} vCPU and {{haveMem}} GiB. Give the nodes more on the VM Sizing step.",
+  "Add OpenShift Data Foundation": "Add OpenShift Data Foundation",
+  "Installs the Local Storage Operator and ODF (lean profile) from the Red Hat catalog in {{cluster}}, and makes every data disk on its {{n}} storage nodes an OSD. Nodes do not restart. It takes about 30-45 minutes and needs at least 24 vCPU and 72 GiB of memory in total on those nodes.": "Installs the Local Storage Operator and ODF (lean profile) from the Red Hat catalog in {{cluster}}, and makes every data disk on its {{n}} storage nodes an OSD. Nodes do not restart. It takes about 30-45 minutes and needs at least 24 vCPU and 72 GiB of memory in total on those nodes.",
+  "Install ODF": "Install ODF"
 }

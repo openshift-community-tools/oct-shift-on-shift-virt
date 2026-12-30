@@ -87,6 +87,7 @@ const ReviewConfigStep: FC<Props> = ({ config, onChange }) => {
               </div>
             );
           })}
+          {config.odf.enabled && <div>{t('OpenShift Data Foundation (lean profile) is installed on them after the cluster is ready.')}</div>}
         </Alert>
       )}
 

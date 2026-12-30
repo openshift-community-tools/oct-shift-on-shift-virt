@@ -45,7 +45,7 @@ import ConfigViewer from './ConfigViewer';
 import EnableStorageModal from './EnableStorageModal';
 import AddDataDisksModal from './AddDataDisksModal';
 import { VMPower, VMPowerLabel, vmPowerIssue, vmStateCounts } from './VMPowerStatus';
-import { deleteCluster, fetchCluster, fetchExternalCA, fetchKubeadmin, fetchKubeconfig } from '../../utils/api';
+import { deleteCluster, enableODF, fetchCluster, fetchExternalCA, fetchKubeadmin, fetchKubeconfig } from '../../utils/api';
 
 const I18N = 'plugin__oct-shift-on-shift-virt';
 
@@ -84,6 +84,7 @@ interface ClusterDetail {
     dataDisks?: Array<{ count: number; sizeGi: number; roles?: string[]; storageClassName?: string }>;
     storageClassName?: string;
     nodeNames?: Array<{ name: string; role: 'master' | 'worker' | 'infra' }>;
+    odf?: { enabled?: boolean };
   };
   status: {
     phase: string;
@@ -148,6 +149,7 @@ const FEATURE_CONDITIONS: Array<{ type: string; label: string }> = [
   { type: 'VirtualizationReady', label: 'OpenShift Virtualization' },
   { type: 'HostRoutesReady', label: 'Host routes' },
   { type: 'DataDisksReady', label: 'Data disks' },
+  { type: 'ODFReady', label: 'OpenShift Data Foundation' },
   { type: 'Isolated', label: 'Isolated from its master' },
 ];
 
@@ -164,6 +166,8 @@ const ClusterDetailPage: FC = () => {
   // Day-2 "add nested storage / OpenShift Virtualization" dialog: which one, or closed.
   const [enableDialog, setEnableDialog] = useState<'storage' | 'virtualization'>();
   const [dataDisksDialog, setDataDisksDialog] = useState(false);
+  const [odfDialog, setOdfDialog] = useState(false);
+  const [odfStarting, setOdfStarting] = useState(false);
   // Controlled ExpandableSection needs an onToggle, otherwise clicking does
   // nothing: once the cluster was Ready the log was collapsed forever and
   // looked empty.
@@ -287,6 +291,14 @@ const ClusterDetailPage: FC = () => {
     roleCounts.worker = spec.workers?.count ?? 0;
     roleCounts.infra = spec.infra?.count ?? 0;
   }
+  // ODF: OpenShift, data disks on 3 schedulable nodes (masters only without workers), not working yet.
+  const odfRoleList: Array<'master' | 'worker' | 'infra'> =
+    roleCounts.worker > 0 || roleCounts.infra > 0 ? ['worker', 'infra'] : ['master'];
+  const odfNodes = odfRoleList
+    .filter((r) => (spec.dataDisks || []).some((d) => (d.roles || []).includes(r)))
+    .reduce((n, r) => n + roleCounts[r], 0);
+  const canAddODF =
+    isReady && spec.distribution !== 'OKD' && odfNodes >= 3 && !(spec.odf?.enabled && conditionTrue('ODFReady'));
   const nodeCount = (spec.masters?.count ?? 0) + (spec.workers?.count ?? 0) + (spec.infra?.count ?? 0);
   const vmNamespace = spec.namespace || `${spec.clusterName}-ns`;
   const vmIssue = vmPowerIssue(status.phase, cluster.vms, vmNamespace, t);
@@ -611,6 +623,13 @@ const ClusterDetailPage: FC = () => {
                     </Button>
                   </SplitItem>
                 )}
+                {canAddODF && (
+                  <SplitItem>
+                    <Button variant="secondary" onClick={() => setOdfDialog(true)}>
+                      {t('Add OpenShift Data Foundation')}
+                    </Button>
+                  </SplitItem>
+                )}
               </Split>
               {actionError && (
                 <Alert variant="danger" isInline title={actionError} className="sos-action-error" />
@@ -740,6 +759,46 @@ const ClusterDetailPage: FC = () => {
             loadCluster();
           }}
         />
+      )}
+
+      {odfDialog && name && (
+        <Modal isOpen onClose={() => setOdfDialog(false)} variant="small">
+          <ModalHeader title={t('Add OpenShift Data Foundation')} />
+          <ModalBody>
+            <p>
+              {t(
+                'Installs the Local Storage Operator and ODF (lean profile) from the Red Hat catalog in {{cluster}}, and makes every data disk on its {{n}} storage nodes an OSD. Nodes do not restart. It takes about 30-45 minutes and needs at least 24 vCPU and 72 GiB of memory in total on those nodes.',
+                { cluster: name, n: odfNodes },
+              )}
+            </p>
+            {actionError && <Alert variant="danger" isInline title={actionError} />}
+          </ModalBody>
+          <ModalFooter>
+            <Button
+              variant="primary"
+              isLoading={odfStarting}
+              isDisabled={odfStarting}
+              onClick={async () => {
+                setOdfStarting(true);
+                try {
+                  await enableODF(name);
+                  setOdfDialog(false);
+                  loadCluster();
+                } catch (e) {
+                  const body = (e as { json?: { error?: string } })?.json;
+                  setActionError(body?.error || (e instanceof Error ? e.message : String(e)));
+                } finally {
+                  setOdfStarting(false);
+                }
+              }}
+            >
+              {t('Install ODF')}
+            </Button>
+            <Button variant="link" onClick={() => setOdfDialog(false)}>
+              {t('Cancel')}
+            </Button>
+          </ModalFooter>
+        </Modal>
       )}
 
       {showDelete && (

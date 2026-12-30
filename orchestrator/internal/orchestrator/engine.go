@@ -390,6 +390,23 @@ func (e *Engine) reconcile(ctx context.Context, nc *crd.NestedCluster) {
 	}
 	// Day 2 (requested through the API on a Ready cluster): attach the data
 	// disks of the new spec.dataDisks entry (node restarts), back to Ready.
+	// Day 2: install ODF on the existing data disks, back to Ready.
+	if currentPhase == crd.PhaseEnableODF {
+		if err := e.steps.configureODF(ctx, nc); err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			log.Error("enabling ODF failed", "error", err.Error())
+			e.updateStatus(ctx, nc, crd.PhaseReady, "Ready; installing ODF failed: "+err.Error())
+			return
+		}
+		msg := "Ready; ODF ready"
+		if !nc.ConditionTrue(crd.ConditionODFReady) {
+			msg = "Ready; ODF not ready (see the ODFReady condition)"
+		}
+		e.updateStatus(ctx, nc, crd.PhaseReady, msg)
+		return
+	}
 	if currentPhase == crd.PhaseAddDataDisks {
 		if err := e.steps.AddDataDisks(ctx, nc); err != nil {
 			if ctx.Err() != nil {
@@ -407,9 +424,13 @@ func (e *Engine) reconcile(ctx context.Context, nc *crd.NestedCluster) {
 		// A new cluster (also one applied with oc, bypassing the API): fail
 		// before anything is created if the network settings cannot work.
 		// Existing clusters are not re-checked so an upgrade never fails them.
-		if err := nc.Spec.ValidateDataDisks(); err != nil {
-			log.Error("refusing to install", "error", err.Error())
-			e.updateStatus(ctx, nc, crd.PhaseFailed, err.Error())
+		diskErr := nc.Spec.ValidateDataDisks()
+		if diskErr == nil {
+			diskErr = nc.Spec.ValidateODF()
+		}
+		if diskErr != nil {
+			log.Error("refusing to install", "error", diskErr.Error())
+			e.updateStatus(ctx, nc, crd.PhaseFailed, diskErr.Error())
 			return
 		}
 		if err := nc.Spec.ValidateNetwork(); err != nil {

@@ -249,3 +249,68 @@ func (nc *NestedCluster) ApplyAddDataDisks(req AddDataDisksRequest) {
 	set.Roles = append([]string(nil), nc.Spec.RolesOf(set)...)
 	nc.Spec.DataDisks = append(nc.Spec.DataDisks, set)
 }
+
+// ODFConfig installs OpenShift Data Foundation in the nested cluster, on its
+// data disks: the Local Storage Operator turns them into PVs (LocalVolumes on
+// their by-id paths, so KubeVirt CSI disks are never taken) and a
+// StorageCluster (lean profile, flexible scaling) makes every one an OSD.
+type ODFConfig struct {
+	Enabled bool `json:"enabled,omitempty"`
+}
+
+// ODFMinNodes is the fewest nodes with data disks ODF runs on.
+const ODFMinNodes = 3
+
+// ODFNodeRoles are the roles whose nodes run ODF: the schedulable ones. In a
+// cluster with workers the masters are tainted, so their disks do not count.
+func (s NestedClusterSpec) ODFNodeRoles() []string {
+	if s.nodeCount("worker") > 0 || s.nodeCount("infra") > 0 {
+		return []string{"worker", "infra"}
+	}
+	return []string{"master"}
+}
+
+// ODFNodeCount is the number of schedulable nodes with at least one data disk.
+func (s NestedClusterSpec) ODFNodeCount() int {
+	n := 0
+	for _, r := range s.ODFNodeRoles() {
+		if len(s.DataDisksFor(r)) > 0 {
+			n += s.nodeCount(r)
+		}
+	}
+	return n
+}
+
+// ValidateODF checks that ODF can be installed: OpenShift (ODF comes from the
+// Red Hat catalog) and data disks on at least ODFMinNodes schedulable nodes.
+func (s NestedClusterSpec) ValidateODF() error {
+	if !s.ODF.Enabled {
+		return nil
+	}
+	if s.Distribution == "OKD" {
+		return fmt.Errorf("ODF is for OpenShift clusters (it comes from the Red Hat catalog); on OKD install Rook on the data disks yourself")
+	}
+	if n := s.ODFNodeCount(); n < ODFMinNodes {
+		return fmt.Errorf("ODF needs data disks on at least %d schedulable nodes (%s); the cluster has %d",
+			ODFMinNodes, strings.Join(s.ODFNodeRoles(), " or "), n)
+	}
+	return nil
+}
+
+// EnableODFRefusal says why ODF cannot be added to the cluster now ("" if it
+// can): a Ready cluster whose data disks are on enough schedulable nodes, not
+// one where ODF already works.
+func (nc *NestedCluster) EnableODFRefusal() string {
+	switch {
+	case nc.Status.Phase != PhaseReady:
+		return fmt.Sprintf("only a Ready cluster can get ODF (phase %s)", nc.Status.Phase)
+	case nc.Spec.ODF.Enabled && nc.ConditionTrue(ConditionODFReady):
+		return "ODF is already installed on this cluster"
+	}
+	spec := nc.Spec
+	spec.ODF.Enabled = true
+	if err := spec.ValidateODF(); err != nil {
+		return err.Error()
+	}
+	return ""
+}

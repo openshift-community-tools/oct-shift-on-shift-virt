@@ -131,3 +131,85 @@ func (s *Server) addDataDisks(w http.ResponseWriter, r *http.Request) {
 	s.logger.Info("data disks requested", "cluster", name, "count", req.Count, "sizeGi", req.SizeGi, "roles", strings.Join(roles, ","))
 	s.writeJSON(w, http.StatusAccepted, map[string]string{"status": msg})
 }
+
+// enableODF: POST /api/v1/clusters/{name}/enable-odf. Installs OpenShift Data
+// Foundation on the existing data disks of a Ready cluster: spec.odf.enabled,
+// then phase EnableODF (the ConfigureODF step), back to Ready with ODFReady.
+func (s *Server) enableODF(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	obj, err := s.findCluster(r, name)
+	if err != nil {
+		s.writeError(w, http.StatusNotFound, "cluster not found")
+		return
+	}
+	nc, err := toNestedCluster(obj)
+	if err != nil {
+		s.writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if why := nc.EnableODFRefusal(); why != "" {
+		code := http.StatusBadRequest
+		if nc.Status.Phase != crd.PhaseReady {
+			code = http.StatusConflict
+		}
+		s.writeError(w, code, why)
+		return
+	}
+	if nc.Day2Pending(time.Now()) {
+		s.writeError(w, http.StatusConflict, errDay2Busy.Error())
+		return
+	}
+	res := s.client.DynamicClient.Resource(nestedClusterGVR).Namespace(obj.GetNamespace())
+	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		cur, gerr := res.Get(r.Context(), name, metav1.GetOptions{})
+		if gerr != nil {
+			return gerr
+		}
+		c, cerr := toNestedCluster(cur)
+		if cerr != nil {
+			return cerr
+		}
+		if c.Status.Phase != crd.PhaseReady || c.Day2Pending(time.Now()) {
+			return errDay2Busy
+		}
+		if err := unstructured.SetNestedField(cur.Object, true, "spec", "odf", "enabled"); err != nil {
+			return err
+		}
+		ann := cur.GetAnnotations()
+		if ann == nil {
+			ann = map[string]string{}
+		}
+		ann[crd.AnnotationDay2Pending] = time.Now().UTC().Format(time.RFC3339)
+		cur.SetAnnotations(ann)
+		_, uerr := res.Update(r.Context(), cur, metav1.UpdateOptions{})
+		return uerr
+	}); errors.Is(err, errDay2Busy) {
+		s.writeError(w, http.StatusConflict, err.Error())
+		return
+	} else if err != nil {
+		s.writeError(w, http.StatusInternalServerError, "could not update the cluster spec: "+err.Error())
+		return
+	}
+	msg := fmt.Sprintf("Installing OpenShift Data Foundation on the data disks of %d nodes", nc.Spec.ODFNodeCount())
+	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		cur, gerr := res.Get(r.Context(), name, metav1.GetOptions{})
+		if gerr != nil {
+			return gerr
+		}
+		if p, _, _ := unstructured.NestedString(cur.Object, "status", "phase"); p != string(crd.PhaseReady) {
+			return errDay2Busy
+		}
+		_ = unstructured.SetNestedField(cur.Object, string(crd.PhaseEnableODF), "status", "phase")
+		_ = unstructured.SetNestedField(cur.Object, msg, "status", "message")
+		_, uerr := res.UpdateStatus(r.Context(), cur, metav1.UpdateOptions{})
+		return uerr
+	}); errors.Is(err, errDay2Busy) {
+		s.writeError(w, http.StatusConflict, err.Error())
+		return
+	} else if err != nil {
+		s.writeError(w, http.StatusInternalServerError, "could not start: "+err.Error())
+		return
+	}
+	s.logger.Info("ODF requested", "cluster", name)
+	s.writeJSON(w, http.StatusAccepted, map[string]string{"status": msg})
+}

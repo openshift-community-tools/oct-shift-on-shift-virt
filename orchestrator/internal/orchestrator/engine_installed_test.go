@@ -56,7 +56,7 @@ func labAt(phase crd.ClusterPhase) *crd.NestedCluster {
 // up to Ready. A cluster that is not installed runs the install as before.
 func TestInstallPhaseRerunOnInstalledClusterGoesOnAtPostInstall(t *testing.T) {
 	afterInstall := []crd.ClusterPhase{crd.PhasePostInstall, crd.PhasePublishRoutes,
-		crd.PhaseConfigureStorage, crd.PhaseConfigureVirtualization, crd.PhaseReady}
+		crd.PhaseConfigureStorage, crd.PhaseConfigureVirtualization, crd.PhaseConfigureODF, crd.PhaseReady}
 	for _, start := range []crd.ClusterPhase{crd.PhaseGenerateISO, crd.PhaseMountISO} {
 		e, _, ran := phaseEngine(kubeconfig(isoSnapCreated))
 		nc := labAt(start)

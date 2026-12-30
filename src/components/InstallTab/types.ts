@@ -146,6 +146,33 @@ export function effectiveDataDisks(config: ClusterConfig): DataDiskSet[] {
   });
 }
 
+/** ODF's lean profile needs at least this much on the nodes it runs on, in total. */
+export const ODF_MIN_CPU = 24;
+export const ODF_MIN_MEMORY_GI = 72;
+
+/** Same rule as the orchestrator: ODF runs on the schedulable nodes (masters only when there are no workers). */
+export function odfRoles(config: ClusterConfig): NodeRole[] {
+  const counts = nodeRoleCounts(config);
+  return counts.worker > 0 || counts.infra > 0 ? ['worker', 'infra'] : ['master'];
+}
+
+/** Nodes ODF would run on: schedulable nodes with at least one data disk, and their CPU and memory. */
+export function odfCapacity(config: ClusterConfig): { nodes: number; cpu: number; memoryGi: number } {
+  const counts = nodeRoleCounts(config);
+  const sizing: Record<NodeRole, NodeSizing> = { master: config.masters, worker: config.workers, infra: config.infra };
+  const withDisks = new Set(effectiveDataDisks(config).flatMap((d) => d.roles));
+  return odfRoles(config)
+    .filter((r) => withDisks.has(r))
+    .reduce(
+      (acc, r) => ({
+        nodes: acc.nodes + counts[r],
+        cpu: acc.cpu + counts[r] * sizing[r].cpuCores,
+        memoryGi: acc.memoryGi + counts[r] * sizing[r].memoryGi,
+      }),
+      { nodes: 0, cpu: 0, memoryGi: 0 },
+    );
+}
+
 /** Host storage of the data disks, in GiB. */
 export function dataDiskGi(config: ClusterConfig): number {
   const counts = nodeRoleCounts(config);
@@ -173,6 +200,8 @@ export interface ClusterConfig {
   storage: NestedStorageConfig;
   virtualization: VirtualizationConfig;
   dataDisks: DataDiskSet[];
+  /** Install OpenShift Data Foundation on the data disks (OpenShift only). */
+  odf: { enabled: boolean };
   pullSecret: string;
   sshKey: string;
   bastion: BastionConfig;
@@ -270,6 +299,7 @@ export const DEFAULT_CLUSTER_CONFIG: ClusterConfig = {
   storage: { enabled: false, infraStorageClassName: '', allowanceGi: 100 },
   virtualization: { enabled: false },
   dataDisks: [],
+  odf: { enabled: false },
   pullSecret: '',
   sshKey: '',
   bastion: { graphical: false, username: 'core', password: '' },
