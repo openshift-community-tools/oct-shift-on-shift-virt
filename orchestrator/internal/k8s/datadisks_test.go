@@ -79,3 +79,41 @@ func TestAddDataDisksIsIdempotent(t *testing.T) {
 		t.Fatalf("after two adds: %d disks, %d templates", len(disks), len(dvts))
 	}
 }
+
+// Day 2: the template gets the missing disks (once), and a running instance
+// counts as done only when it lists every one of them.
+func TestEnsureVMDataDisksAndVMIHasVolumes(t *testing.T) {
+	vm := &unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "kubevirt.io/v1", "kind": "VirtualMachine",
+		"metadata": map[string]interface{}{"name": "m0", "namespace": "c1-ns"},
+		"spec": map[string]interface{}{"template": map[string]interface{}{"spec": map[string]interface{}{
+			"domain":  map[string]interface{}{"devices": map[string]interface{}{"disks": []interface{}{map[string]interface{}{"name": "rootdisk"}}}},
+			"volumes": []interface{}{map[string]interface{}{"name": "rootdisk"}},
+		}}}}}
+	vmi := &unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "kubevirt.io/v1", "kind": "VirtualMachineInstance",
+		"metadata": map[string]interface{}{"name": "m0", "namespace": "c1-ns"},
+		"spec":     map[string]interface{}{"volumes": []interface{}{map[string]interface{}{"name": "rootdisk"}}}}}
+	dyn := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), vm, vmi)
+	c := &Client{DynamicClient: dyn}
+	ctx := context.Background()
+	if running, all, err := c.VMIHasVolumes(ctx, "c1-ns", "m0", []string{"data-1"}); err != nil || !running || all {
+		t.Fatalf("before: running %v all %v err %v", running, all, err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := c.EnsureVMDataDisks(ctx, "c1-ns", "m0", []VMDataDisk{dataDisk("1", true)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, _ := dyn.Resource(vmGVR).Namespace("c1-ns").Get(ctx, "m0", metav1.GetOptions{})
+	disks, _, _ := unstructured.NestedSlice(got.Object, "spec", "template", "spec", "domain", "devices", "disks")
+	if len(disks) != 2 {
+		t.Fatalf("template disks: %v", disks)
+	}
+	if running, all, _ := c.VMIHasVolumes(ctx, "c1-ns", "gone", []string{"data-1"}); running || all {
+		t.Fatal("no VMI: not running")
+	}
+	if running, all, _ := c.VMIHasVolumes(ctx, "c1-ns", "m0", nil); !running || !all {
+		t.Fatal("nothing wanted: done")
+	}
+}

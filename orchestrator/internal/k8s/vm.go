@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/util/retry"
@@ -1035,4 +1036,53 @@ func AddDataDisks(vm *unstructured.Unstructured, disks []VMDataDisk) error {
 		return err
 	}
 	return unstructured.SetNestedSlice(vm.Object, dvts, "spec", "dataVolumeTemplates")
+}
+
+// EnsureVMDataDisks adds the data disks a VM lacks to its template and its
+// dataVolumeTemplates (KubeVirt then creates the DataVolumes). They reach the
+// guest at the VM's next start.
+func (c *Client) EnsureVMDataDisks(ctx context.Context, namespace, name string, disks []VMDataDisk) error {
+	res := c.DynamicClient.Resource(vmGVR).Namespace(namespace)
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		vm, err := res.Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return err
+		}
+		before := vm.DeepCopy()
+		if err := AddDataDisks(vm, disks); err != nil {
+			return err
+		}
+		if equality.Semantic.DeepEqual(before.Object, vm.Object) {
+			return nil
+		}
+		_, err = res.Update(ctx, vm, metav1.UpdateOptions{})
+		return err
+	})
+}
+
+// VMIHasVolumes reports whether the VM's running instance exists and has
+// every named volume (data disks only reach an instance when it starts).
+func (c *Client) VMIHasVolumes(ctx context.Context, namespace, name string, volumes []string) (running, all bool, err error) {
+	vmi, err := c.DynamicClient.Resource(vmiGVR).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
+	if errors.IsNotFound(err) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, fmt.Errorf("getting VMI %s: %w", name, err)
+	}
+	have := map[string]bool{}
+	vols, _, _ := unstructured.NestedSlice(vmi.Object, "spec", "volumes")
+	for _, v := range vols {
+		if m, ok := v.(map[string]interface{}); ok {
+			if n, _ := m["name"].(string); n != "" {
+				have[n] = true
+			}
+		}
+	}
+	for _, n := range volumes {
+		if !have[n] {
+			return true, false, nil
+		}
+	}
+	return true, true, nil
 }

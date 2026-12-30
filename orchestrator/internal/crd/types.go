@@ -64,13 +64,17 @@ const (
 	// separate name only so the phase shown to users says what is happening.
 	PhaseEnableStorage        ClusterPhase = "EnableStorage"
 	PhaseEnableVirtualization ClusterPhase = "EnableVirtualization"
-	PhaseCloneVMs             ClusterPhase = "CloneVMs"
-	PhaseWaitCloneAPI         ClusterPhase = "WaitCloneAPI"
-	PhaseSanitize             ClusterPhase = "Sanitize"
-	PhaseCloneCreds           ClusterPhase = "CloneCredentials"
-	PhaseFinishIsolate        ClusterPhase = "FinishIsolation"
-	PhaseFailed               ClusterPhase = "Failed"
-	PhaseDeleting             ClusterPhase = "Deleting"
+	// PhaseAddDataDisks adds data disks to a Ready cluster (day 2, through
+	// the API): the new spec.dataDisks entry goes into the node VMs, which
+	// restart to attach them; then back to Ready (DataDisksReady says how).
+	PhaseAddDataDisks  ClusterPhase = "AddDataDisks"
+	PhaseCloneVMs      ClusterPhase = "CloneVMs"
+	PhaseWaitCloneAPI  ClusterPhase = "WaitCloneAPI"
+	PhaseSanitize      ClusterPhase = "Sanitize"
+	PhaseCloneCreds    ClusterPhase = "CloneCredentials"
+	PhaseFinishIsolate ClusterPhase = "FinishIsolation"
+	PhaseFailed        ClusterPhase = "Failed"
+	PhaseDeleting      ClusterPhase = "Deleting"
 )
 
 var PhaseOrder = []ClusterPhase{
@@ -488,6 +492,9 @@ func (nc *NestedCluster) RestartModeOf() string {
 const (
 	ConditionStorageReady        = "StorageReady"
 	ConditionVirtualizationReady = "VirtualizationReady"
+	// ConditionDataDisksReady: every node VM runs with its data disks
+	// (set by a day-2 addition).
+	ConditionDataDisksReady = "DataDisksReady"
 )
 
 // ConditionTrue reports whether condition t is present with status True.

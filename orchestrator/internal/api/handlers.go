@@ -90,6 +90,7 @@ func (s *Server) Routes() []Route {
 		{"GET /api/v1/masters", s.listMasters},
 		{"POST /api/v1/clusters/{name}/refresh-master", s.refreshMaster},
 		{"POST /api/v1/clusters/{name}/enable-storage", s.enableStorage},
+		{"POST /api/v1/clusters/{name}/data-disks", s.addDataDisks},
 		{"GET /api/v1/clusters/{name}/logs", s.getClusterLogs},
 		{"POST /api/v1/clusters/preview-config", s.previewConfig},
 		{"GET /api/v1/storageclasses", s.listStorageClasses},

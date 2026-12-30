@@ -38,6 +38,22 @@ export const fetchClusterLogs = (name: string): Promise<unknown> =>
  * Day 2: add nested storage, or OpenShift Virtualization (which includes nested
  * storage and restarts the node VMs one at a time), to a Ready cluster.
  */
+/**
+ * Day 2: add data disks (one new spec.dataDisks entry); the nodes that get
+ * them restart (rolling unless restartMode says otherwise).
+ */
+export const addDataDisks = (
+  name: string,
+  body: {
+    count: number;
+    sizeGi: number;
+    roles: string[];
+    storageClassName?: string;
+    restartMode?: 'rolling' | 'simultaneous';
+  },
+): Promise<unknown> =>
+  consoleFetchJSON.post(`${PROXY_BASE}/api/v1/clusters/${encodeURIComponent(name)}/data-disks`, body);
+
 export const enableStorage = (
   name: string,
   body: {

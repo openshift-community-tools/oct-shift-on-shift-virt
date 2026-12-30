@@ -43,6 +43,7 @@ import {
 import CommunityDisclaimer from '../shared/CommunityDisclaimer';
 import ConfigViewer from './ConfigViewer';
 import EnableStorageModal from './EnableStorageModal';
+import AddDataDisksModal from './AddDataDisksModal';
 import { VMPower, VMPowerLabel, vmPowerIssue, vmStateCounts } from './VMPowerStatus';
 import { deleteCluster, fetchCluster, fetchExternalCA, fetchKubeadmin, fetchKubeconfig } from '../../utils/api';
 
@@ -81,6 +82,8 @@ interface ClusterDetail {
     virtualization?: { enabled?: boolean };
     /** Blank disks for a storage system in the nested cluster (roles written out by the API). */
     dataDisks?: Array<{ count: number; sizeGi: number; roles?: string[]; storageClassName?: string }>;
+    storageClassName?: string;
+    nodeNames?: Array<{ name: string; role: 'master' | 'worker' | 'infra' }>;
   };
   status: {
     phase: string;
@@ -144,6 +147,7 @@ const FEATURE_CONDITIONS: Array<{ type: string; label: string }> = [
   { type: 'StorageReady', label: 'Nested storage' },
   { type: 'VirtualizationReady', label: 'OpenShift Virtualization' },
   { type: 'HostRoutesReady', label: 'Host routes' },
+  { type: 'DataDisksReady', label: 'Data disks' },
   { type: 'Isolated', label: 'Isolated from its master' },
 ];
 
@@ -159,6 +163,7 @@ const ClusterDetailPage: FC = () => {
   const [actionError, setActionError] = useState<string | undefined>();
   // Day-2 "add nested storage / OpenShift Virtualization" dialog: which one, or closed.
   const [enableDialog, setEnableDialog] = useState<'storage' | 'virtualization'>();
+  const [dataDisksDialog, setDataDisksDialog] = useState(false);
   // Controlled ExpandableSection needs an onToggle, otherwise clicking does
   // nothing: once the cluster was Ready the log was collapsed forever and
   // looked empty.
@@ -270,6 +275,18 @@ const ClusterDetailPage: FC = () => {
   const virtualizationReady = !!spec.virtualization?.enabled && conditionTrue('VirtualizationReady');
   const canAddStorage = isReady && !storageReady && !spec.virtualization?.enabled;
   const canAddVirtualization = isReady && !virtualizationReady;
+  // Data disks: up to 4 entries (each addition is one).
+  const canAddDataDisks = isReady && (spec.dataDisks?.length ?? 0) < 4;
+  const roleCounts = { master: 0, worker: 0, infra: 0 };
+  if (spec.nodeNames?.length) {
+    spec.nodeNames.forEach((n) => {
+      roleCounts[n.role] += 1;
+    });
+  } else {
+    roleCounts.master = spec.masters?.count ?? 0;
+    roleCounts.worker = spec.workers?.count ?? 0;
+    roleCounts.infra = spec.infra?.count ?? 0;
+  }
   const nodeCount = (spec.masters?.count ?? 0) + (spec.workers?.count ?? 0) + (spec.infra?.count ?? 0);
   const vmNamespace = spec.namespace || `${spec.clusterName}-ns`;
   const vmIssue = vmPowerIssue(status.phase, cluster.vms, vmNamespace, t);
@@ -587,6 +604,13 @@ const ClusterDetailPage: FC = () => {
                     </Button>
                   </SplitItem>
                 )}
+                {canAddDataDisks && (
+                  <SplitItem>
+                    <Button variant="secondary" onClick={() => setDataDisksDialog(true)}>
+                      {t('Add data disks')}
+                    </Button>
+                  </SplitItem>
+                )}
               </Split>
               {actionError && (
                 <Alert variant="danger" isInline title={actionError} className="sos-action-error" />
@@ -700,6 +724,19 @@ const ClusterDetailPage: FC = () => {
           onClose={() => setEnableDialog(undefined)}
           onStarted={() => {
             setEnableDialog(undefined);
+            loadCluster();
+          }}
+        />
+      )}
+
+      {dataDisksDialog && name && (
+        <AddDataDisksModal
+          clusterName={name}
+          roleCounts={roleCounts}
+          vmStorageClass={cluster?.spec.storageClassName || ''}
+          onClose={() => setDataDisksDialog(false)}
+          onStarted={() => {
+            setDataDisksDialog(false);
             loadCluster();
           }}
         />

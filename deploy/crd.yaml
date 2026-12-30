@@ -480,6 +480,7 @@ spec:
                     - RefreshMaster
                     - EnableStorage
                     - EnableVirtualization
+                    - AddDataDisks
                     - CloneVMs
                     - WaitCloneAPI
                     - Sanitize

@@ -206,3 +206,46 @@ func (s NestedClusterSpec) DataDiskSummary() string {
 	}
 	return strings.Join(parts, "; ")
 }
+
+// AddDataDisksRequest is a day-2 request to add data disks: one new
+// spec.dataDisks entry, then a restart of the node VMs that get disks.
+type AddDataDisksRequest struct {
+	Count            int      `json:"count"`
+	SizeGi           int      `json:"sizeGi"`
+	Roles            []string `json:"roles,omitempty"`
+	StorageClassName string   `json:"storageClassName,omitempty"`
+	// RestartMode: RestartRolling (default) or RestartSimultaneous.
+	RestartMode string `json:"restartMode,omitempty"`
+}
+
+// Set is the spec.dataDisks entry of the request (roles not yet defaulted).
+func (r AddDataDisksRequest) Set() DataDiskSet {
+	return DataDiskSet{Count: r.Count, SizeGi: r.SizeGi, Roles: r.Roles, StorageClassName: r.StorageClassName}
+}
+
+// AddDataDisksRefusal says why the request cannot run ("" if it can): only a
+// Ready cluster that is not a master, and only an entry that keeps the spec
+// valid.
+func (nc *NestedCluster) AddDataDisksRefusal(req AddDataDisksRequest) string {
+	switch {
+	case nc.Status.Phase != PhaseReady:
+		return fmt.Sprintf("only a Ready cluster can get data disks (phase %s)", nc.Status.Phase)
+	case req.RestartMode != "" && req.RestartMode != RestartRolling && req.RestartMode != RestartSimultaneous:
+		return fmt.Sprintf("restartMode must be %q or %q", RestartRolling, RestartSimultaneous)
+	case len(nc.Spec.DataDisks) >= MaxDataDiskSets:
+		return fmt.Sprintf("the cluster already has %d data disk entries, the most there can be", MaxDataDiskSets)
+	}
+	spec := nc.Spec
+	spec.DataDisks = append(append([]DataDiskSet(nil), nc.Spec.DataDisks...), req.Set())
+	if err := spec.ValidateDataDisks(); err != nil {
+		return err.Error()
+	}
+	return ""
+}
+
+// ApplyAddDataDisks appends the request's entry, roles written out.
+func (nc *NestedCluster) ApplyAddDataDisks(req AddDataDisksRequest) {
+	set := req.Set()
+	set.Roles = append([]string(nil), nc.Spec.RolesOf(set)...)
+	nc.Spec.DataDisks = append(nc.Spec.DataDisks, set)
+}

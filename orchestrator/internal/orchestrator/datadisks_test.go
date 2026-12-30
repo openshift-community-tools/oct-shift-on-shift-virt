@@ -8,6 +8,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	kubefake "k8s.io/client-go/kubernetes/fake"
 
 	"github.com/OOsemka/oct-shift-on-shift-virt/orchestrator/internal/crd"
 	"github.com/OOsemka/oct-shift-on-shift-virt/orchestrator/internal/k8s"
@@ -61,5 +62,26 @@ func TestDataDiskAccessFor(t *testing.T) {
 	if len(disks) != 2 || disks[0].DVName != "c1-master-0-data-1" || disks[0].VolumeMode != "Block" ||
 		disks[1].StorageClassName != "lvms" || len(disks[1].AccessModes) != 0 {
 		t.Fatalf("vmDataDisks: %+v", disks)
+	}
+}
+
+// The storage quota makes room for day-2 data disks before they are created.
+func TestStorageQuotaWithExtra(t *testing.T) {
+	s := NewStepExecutor(&k8s.Client{Clientset: kubefake.NewSimpleClientset()}, logging.New())
+	nc := &crd.NestedCluster{Spec: crd.NestedClusterSpec{ClusterName: "c1", Namespace: "c1-ns"}}
+	ctx := context.Background()
+	if ok, err := s.storageQuotaExists(ctx, nc); ok || err != nil {
+		t.Fatalf("no quota yet: %v %v", ok, err)
+	}
+	base, err := s.ensureStorageQuota(ctx, nc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	more, err := s.ensureStorageQuotaWith(ctx, nc, 3*(100<<30))
+	if err != nil || more != base+300 {
+		t.Fatalf("with 300 GiB more: %d, base %d, err %v", more, base, err)
+	}
+	if ok, _ := s.storageQuotaExists(ctx, nc); !ok {
+		t.Fatal("quota exists now")
 	}
 }

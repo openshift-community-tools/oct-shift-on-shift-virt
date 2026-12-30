@@ -2,9 +2,13 @@ package orchestrator
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/OOsemka/oct-shift-on-shift-virt/orchestrator/internal/crd"
 	"github.com/OOsemka/oct-shift-on-shift-virt/orchestrator/internal/k8s"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // dataDiskAccess is how a data disk's DataVolume asks for storage on a class.
@@ -66,4 +70,71 @@ func (s *StepExecutor) vmDataDisks(ctx context.Context, nc *crd.NestedCluster, v
 		})
 	}
 	return out
+}
+
+// AddDataDisks is the day-2 step of phase AddDataDisks: every node VM gets the
+// data disks spec.dataDisks gives its role (the API appended the new entry),
+// and the nodes that lacked some restart to attach them: one at a time with a
+// drain in the nested cluster, or all at once (the restart-mode annotation),
+// exactly like the virtualization restart. All disks are virtio, so a running
+// VM needs that restart (a hot-plugged disk would be SCSI, like the KubeVirt
+// CSI volumes a storage system must not take). A retry restarts only the
+// nodes whose running instance still lacks a disk.
+func (s *StepExecutor) AddDataDisks(ctx context.Context, nc *crd.NestedCluster) error {
+	log := s.logger.WithCluster(nc.Spec.ClusterName).WithComponent("data-disks")
+	ns := nc.Spec.Namespace
+	vms, err := s.client.ListVMs(ctx, ns, nc.Spec.ClusterName)
+	if err != nil {
+		return err
+	}
+	access := map[string]dataDiskAccess{}
+	disks := map[string][]k8s.VMDataDisk{}
+	var nodes []string
+	var missing int64
+	pvcs := s.client.Clientset.CoreV1().PersistentVolumeClaims(ns)
+	for _, vm := range nodeVMs(vms) {
+		name := vm.GetName()
+		d := s.vmDataDisks(ctx, nc, name, vm.GetLabels()["oct-shift-on-shift-virt/role"], access)
+		disks[name], nodes = d, append(nodes, name)
+		for _, x := range d {
+			if _, err := pvcs.Get(ctx, x.DVName, metav1.GetOptions{}); apierrors.IsNotFound(err) {
+				missing += int64(x.SizeGi) << 30
+			} else if err != nil {
+				return fmt.Errorf("checking data disk %s: %w", x.DVName, err)
+			}
+		}
+	}
+	// With nested storage the namespace has a storage quota: make room for the
+	// new disks first (twice their size: CDI fills a disk through a same-size
+	// prime PVC), and settle it again once they exist.
+	quota, err := s.storageQuotaExists(ctx, nc)
+	if err != nil {
+		return err
+	}
+	if quota && missing > 0 {
+		if _, err := s.ensureStorageQuotaWith(ctx, nc, 2*missing); err != nil {
+			return err
+		}
+	}
+	if err := s.ensureStorageScripts(ctx, nc); err != nil {
+		return err
+	}
+	r := &clusterRestarter{s: s, ctx: ctx, nc: nc, goal: goalDataDisks, disks: disks}
+	simultaneous := nc.Spec.NodeCount() == 1 || nc.RestartModeOf() == crd.RestartSimultaneous
+	if err := restartNodes(nodes, simultaneous, r, goalDataDisks,
+		func(msg string) { s.setProgress(ctx, nc, msg) }, log); err != nil {
+		setCondition(nc, crd.ConditionDataDisksReady, metav1.ConditionFalse, "AttachFailed", err.Error())
+		s.updateCRStatus(ctx, nc)
+		return err
+	}
+	if quota {
+		if _, err := s.ensureStorageQuota(ctx, nc); err != nil {
+			log.Error("storage quota not settled after the data disks (it stays larger)", "error", err.Error())
+		}
+	}
+	summary := nc.Spec.DataDiskSummary()
+	setCondition(nc, crd.ConditionDataDisksReady, metav1.ConditionTrue, "Attached", summary)
+	s.updateCRStatus(ctx, nc)
+	log.Info("data disks attached", "disks", summary)
+	return nil
 }

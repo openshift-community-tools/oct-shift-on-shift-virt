@@ -388,6 +388,20 @@ func (e *Engine) reconcile(ctx context.Context, nc *crd.NestedCluster) {
 		e.updateStatus(ctx, nc, crd.PhaseReady, enableStorageSummary(nc))
 		return
 	}
+	// Day 2 (requested through the API on a Ready cluster): attach the data
+	// disks of the new spec.dataDisks entry (node restarts), back to Ready.
+	if currentPhase == crd.PhaseAddDataDisks {
+		if err := e.steps.AddDataDisks(ctx, nc); err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			log.Error("adding data disks failed", "error", err.Error())
+			e.updateStatus(ctx, nc, crd.PhaseReady, "Ready; adding data disks failed: "+err.Error())
+			return
+		}
+		e.updateStatus(ctx, nc, crd.PhaseReady, "Ready; data disks attached ("+nc.Spec.DataDiskSummary()+")")
+		return
+	}
 	order := crd.PhasesFor(nc)
 	if currentPhase == crd.PhaseEmpty {
 		// A new cluster (also one applied with oc, bypassing the API): fail

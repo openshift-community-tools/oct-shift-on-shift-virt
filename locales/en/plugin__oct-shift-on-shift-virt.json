@@ -494,5 +494,12 @@
   "Blank disks on every node, for a storage system installed later (ODF, Rook, ...)": "Blank disks on every node, for a storage system installed later (ODF, Rook, ...)",
   "GiB each": "GiB each",
   "{{count}} x {{size}} GiB per node: {{roles}}": "{{count}} x {{size}} GiB per node: {{roles}}",
-  "/dev/disk/by-id/virtio-sos-data-1, -2, ... on each node": "/dev/disk/by-id/virtio-sos-data-1, -2, ... on each node"
+  "/dev/disk/by-id/virtio-sos-data-1, -2, ... on each node": "/dev/disk/by-id/virtio-sos-data-1, -2, ... on each node",
+  "Add data disks": "Add data disks",
+  "New disks continue the numbering: /dev/disk/by-id/virtio-sos-data-<n> on each node.": "New disks continue the numbering: /dev/disk/by-id/virtio-sos-data-<n> on each node.",
+  "Nodes restart to attach the disks": "Nodes restart to attach the disks",
+  "The {{n}} node(s) that get disks are stopped and started together: their workloads are unavailable until they have booted again.": "The {{n}} node(s) that get disks are stopped and started together: their workloads are unavailable until they have booted again.",
+  "The {{n}} nodes that get disks are drained and restarted one at a time (about 5 minutes each).": "The {{n}} nodes that get disks are drained and restarted one at a time (about 5 minutes each).",
+  "I understand that these nodes of {{cluster}} will restart": "I understand that these nodes of {{cluster}} will restart",
+  "Add disks": "Add disks"
 }
