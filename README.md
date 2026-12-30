@@ -116,7 +116,7 @@ The Storage step's **Data disks on the nodes** attaches blank disks to the neste
   ```
 - **Live migration:** on a class with RWX Block (the VM class always has it) the nodes stay live-migratable; on another class they are restarted by a host drain or the descheduler instead. The wizard warns.
 - **Storage quota:** with nested storage, the disks count with the VM disks; the allowance is for nested volumes on top.
-- **Later:** a Ready cluster's page offers **Add data disks** (count, size, nodes, class). The nodes that get disks restart to attach them, rolling with a drain by default or all at once, like the virtualization restart (phase `AddDataDisks`, result in `DataDisksReady`). New disks continue the numbering. Disks cannot be removed (that would destroy what is on them); they go with the cluster. API: `POST /api/v1/clusters/{name}/data-disks` with `{"count": n, "sizeGi": n, "roles": ["worker"], "storageClassName": "...", "restartMode": "rolling" | "simultaneous"}`.
+- **Later:** a Ready cluster's page offers **Add data disks** (count, size, nodes, class). The nodes that get disks restart to attach them, rolling with a drain by default or all at once, like the virtualization restart (phase `AddDataDisks`, result in `DataDisksReady`). New disks continue the numbering. Disks cannot be removed (that would destroy what is on them); they go with the cluster. If an addition fails, **Retry attaching data disks** restarts only the nodes still without them. API: `POST /api/v1/clusters/{name}/data-disks` with `{"count": n, "sizeGi": n, "roles": ["worker"], "storageClassName": "...", "restartMode": "rolling" | "simultaneous"}`, or `{"retry": true}`.
 - **Express:** a cluster with data disks cannot become a master. A clone gets its own blank data disks from its own spec.
 - **Quick clusters:** Lab Defaults can give every quick cluster data disks.
 
@@ -124,7 +124,7 @@ The Storage step's **Data disks on the nodes** attaches blank disks to the neste
 
 **Install OpenShift Data Foundation on these disks** (OpenShift clusters; ODF comes from the Red Hat catalog) installs the Local Storage Operator and ODF in the nested cluster after it is Ready (phase `ConfigureODF`, result in `ODFReady`, never fails the install):
 
-- LocalVolumes on the data disks' `by-id` paths turn them into PVs (StorageClass `sos-data-disks`), and a StorageCluster makes every disk an OSD: lean resource profile, flexible scaling (failure domain host, 3 copies), no Multicloud Object Gateway.
+- LocalVolumes (one per node) on the data disks' `by-id` paths turn them into PVs (StorageClass `sos-data-disks`), and a StorageCluster makes every disk an OSD: lean resource profile, flexible scaling (failure domain host, 3 copies), no Multicloud Object Gateway.
 - Needs data disks on at least 3 nodes ODF can run on: the workers, or the masters of a compact cluster. The lean profile needs at least 24 vCPU and 72 GiB of memory in total on those nodes, on top of what OpenShift uses; the wizard warns when they have less.
 - Without the KubeVirt CSI driver, `ocs-storagecluster-ceph-rbd` becomes the default StorageClass; with it, `kubevirt-csi` stays the default.
 - A Ready cluster with enough data disks offers **Add OpenShift Data Foundation** (no node restart; API `POST /api/v1/clusters/{name}/enable-odf`). Disks added later become OSDs.
