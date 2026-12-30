@@ -515,5 +515,6 @@
   "Installs the Local Storage Operator and ODF (lean profile) from the Red Hat catalog in {{cluster}}, and makes every data disk on its {{n}} storage nodes an OSD. Nodes do not restart. It takes about 30-45 minutes and needs at least 24 vCPU and 72 GiB of memory in total on those nodes.": "Installs the Local Storage Operator and ODF (lean profile) from the Red Hat catalog in {{cluster}}, and makes every data disk on its {{n}} storage nodes an OSD. Nodes do not restart. It takes about 30-45 minutes and needs at least 24 vCPU and 72 GiB of memory in total on those nodes.",
   "Install ODF": "Install ODF",
   "Data disks attached": "Data disks attached",
-  "OpenShift Data Foundation": "OpenShift Data Foundation"
+  "OpenShift Data Foundation": "OpenShift Data Foundation",
+  "Retry attaching data disks": "Retry attaching data disks"
 }

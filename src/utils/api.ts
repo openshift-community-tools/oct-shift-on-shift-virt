@@ -54,6 +54,10 @@ export const addDataDisks = (
 ): Promise<unknown> =>
   consoleFetchJSON.post(`${PROXY_BASE}/api/v1/clusters/${encodeURIComponent(name)}/data-disks`, body);
 
+/** Day 2: after a failed addition, attach the data disks already in the spec again (rolling). */
+export const retryDataDisks = (name: string): Promise<unknown> =>
+  consoleFetchJSON.post(`${PROXY_BASE}/api/v1/clusters/${encodeURIComponent(name)}/data-disks`, { retry: true });
+
 /** Day 2: install OpenShift Data Foundation on the cluster's data disks. */
 export const enableODF = (name: string): Promise<unknown> =>
   consoleFetchJSON.post(`${PROXY_BASE}/api/v1/clusters/${encodeURIComponent(name)}/enable-odf`, {});

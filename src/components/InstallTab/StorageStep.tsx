@@ -130,15 +130,15 @@ const StorageStep: FC<Props> = ({ config, onChange }) => {
   // Data disks: the wizard manages one entry (day-2 additions append more).
   const roleCounts = nodeRoleCounts(config);
   const dataOn = config.dataDisks.length > 0;
-  const disks: DataDiskSet = effectiveDataDisks(config)[0] || {
-    count: 1,
-    sizeGi: 100,
-    roles: defaultDataDiskRoles(config),
-    storageClassName: '',
-  };
-  const setDisks = (patch: Partial<DataDiskSet>) => onChange({ dataDisks: [{ ...disks, ...patch }] });
+  // The stored entry keeps the user's choice: empty roles until they pick
+  // one, so the default (workers, else masters) follows a later topology
+  // change; "All nodes" is every role, narrowed to the present ones on deploy.
+  const rawDisks: DataDiskSet = config.dataDisks[0] || { count: 1, sizeGi: 100, roles: [], storageClassName: '' };
+  const disks: DataDiskSet = effectiveDataDisks(config)[0] || { ...rawDisks, roles: defaultDataDiskRoles(config) };
+  const setDisks = (patch: Partial<DataDiskSet>) => onChange({ dataDisks: [{ ...rawDisks, ...patch }] });
   const presentRoles = (['master', 'worker', 'infra'] as NodeRole[]).filter((r) => roleCounts[r] > 0);
-  const roleValue = disks.roles.length === presentRoles.length && presentRoles.length > 1 ? 'all' : disks.roles[0];
+  const roleValue =
+    presentRoles.length > 1 && presentRoles.every((r) => disks.roles.includes(r)) ? 'all' : disks.roles[0];
   const roleLabels: Record<NodeRole, string> = {
     master: t('Masters ({{n}})', { n: roleCounts.master }),
     worker: t('Workers ({{n}})', { n: roleCounts.worker }),
@@ -289,7 +289,7 @@ const StorageStep: FC<Props> = ({ config, onChange }) => {
           )}
           isChecked={dataOn}
           onChange={(_e, checked) =>
-            onChange({ dataDisks: checked ? [disks] : [], ...(checked ? {} : { odf: { enabled: false } }) })
+            onChange({ dataDisks: checked ? [rawDisks] : [], ...(checked ? {} : { odf: { enabled: false } }) })
           }
         />
         {dataOn && (
@@ -325,7 +325,7 @@ const StorageStep: FC<Props> = ({ config, onChange }) => {
               <FormSelect
                 id="data-disk-roles"
                 value={roleValue}
-                onChange={(_e, val) => setDisks({ roles: val === 'all' ? presentRoles : [val as NodeRole] })}
+                onChange={(_e, val) => setDisks({ roles: val === 'all' ? ['master', 'worker', 'infra'] : [val as NodeRole] })}
               >
                 {presentRoles.map((r) => (
                   <FormSelectOption key={r} value={r} label={roleLabels[r]} />

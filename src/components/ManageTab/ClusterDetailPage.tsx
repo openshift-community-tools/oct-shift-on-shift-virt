@@ -45,7 +45,7 @@ import ConfigViewer from './ConfigViewer';
 import EnableStorageModal from './EnableStorageModal';
 import AddDataDisksModal from './AddDataDisksModal';
 import { VMPower, VMPowerLabel, vmPowerIssue, vmStateCounts } from './VMPowerStatus';
-import { deleteCluster, enableODF, fetchCluster, fetchExternalCA, fetchKubeadmin, fetchKubeconfig } from '../../utils/api';
+import { deleteCluster, enableODF, fetchCluster, fetchExternalCA, fetchKubeadmin, fetchKubeconfig, retryDataDisks } from '../../utils/api';
 
 const I18N = 'plugin__oct-shift-on-shift-virt';
 
@@ -260,7 +260,10 @@ const ClusterDetailPage: FC = () => {
   // EnableStorage / EnableVirtualization are day-2 changes on a running
   // cluster: keep its URLs, kubeconfig and kubeadmin available (a restart for
   // virtualization can take a while).
-  const isUsable = isReady || status.phase === 'EnableStorage' || status.phase === 'EnableVirtualization';
+  // Installed and running: its URLs and credentials stay on screen (day-2 work, ODF install).
+  const isUsable =
+    isReady ||
+    ['EnableStorage', 'EnableVirtualization', 'AddDataDisks', 'EnableODF', 'ConfigureODF'].includes(status.phase);
   const fqdn = spec.source?.internalName
     ? `${spec.source.internalName}.${spec.source.internalBaseDomain}`
     : `${spec.clusterName}.${spec.baseDomain}`;
@@ -281,6 +284,9 @@ const ClusterDetailPage: FC = () => {
   const canAddVirtualization = isReady && !virtualizationReady;
   // Data disks: up to 4 entries (each addition is one).
   const canAddDataDisks = isReady && (spec.dataDisks?.length ?? 0) < 4;
+  // A failed addition: attach the disks already in the spec again (no new entry).
+  const dataDisksFailed = status.conditions?.some((c) => c.type === 'DataDisksReady' && c.status === 'False') ?? false;
+  const canRetryDataDisks = isReady && dataDisksFailed && (spec.dataDisks?.length ?? 0) > 0;
   const roleCounts = { master: 0, worker: 0, infra: 0 };
   if (spec.nodeNames?.length) {
     spec.nodeNames.forEach((n) => {
@@ -623,6 +629,24 @@ const ClusterDetailPage: FC = () => {
                     </Button>
                   </SplitItem>
                 )}
+                {canRetryDataDisks && (
+                  <SplitItem>
+                    <Button
+                      variant="secondary"
+                      onClick={async () => {
+                        try {
+                          await retryDataDisks(name || '');
+                          loadCluster();
+                        } catch (e) {
+                          const body = (e as { json?: { error?: string } })?.json;
+                          setActionError(body?.error || (e instanceof Error ? e.message : String(e)));
+                        }
+                      }}
+                    >
+                      {t('Retry attaching data disks')}
+                    </Button>
+                  </SplitItem>
+                )}
                 {canAddODF && (
                   <SplitItem>
                     <Button variant="secondary" onClick={() => setOdfDialog(true)}>
@@ -752,6 +776,7 @@ const ClusterDetailPage: FC = () => {
         <AddDataDisksModal
           clusterName={name}
           roleCounts={roleCounts}
+          nodeCount={nodeCount}
           vmStorageClass={cluster?.spec.storageClassName || ''}
           onClose={() => setDataDisksDialog(false)}
           onStarted={() => {

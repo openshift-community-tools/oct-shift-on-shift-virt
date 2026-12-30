@@ -29,6 +29,8 @@ interface Props {
   clusterName: string;
   /** Node VMs per role, as the cluster has them. */
   roleCounts: Record<NodeRole, number>;
+  /** All node VMs of the cluster: a single-node cluster always restarts at once (as the orchestrator decides). */
+  nodeCount: number;
   /** The VM disks' host class (spec.storageClassName). */
   vmStorageClass: string;
   onClose: () => void;
@@ -39,7 +41,7 @@ interface Props {
  * Day 2: add data disks (one new spec.dataDisks entry). The nodes that get
  * them restart to attach them, one at a time with a drain, or all at once.
  */
-const AddDataDisksModal: FC<Props> = ({ clusterName, roleCounts, vmStorageClass, onClose, onStarted }) => {
+const AddDataDisksModal: FC<Props> = ({ clusterName, roleCounts, nodeCount, vmStorageClass, onClose, onStarted }) => {
   const { t } = useTranslation(I18N);
   const [storageClasses] = useK8sWatchResource<StorageClassKind[]>({
     groupVersionKind: { group: 'storage.k8s.io', version: 'v1', kind: 'StorageClass' },
@@ -61,7 +63,7 @@ const AddDataDisksModal: FC<Props> = ({ clusterName, roleCounts, vmStorageClass,
 
   const roles: NodeRole[] = roleValue === 'all' ? present : [roleValue as NodeRole];
   const nodes = roles.reduce((n, r) => n + roleCounts[r], 0);
-  const single = nodes === 1;
+  const single = nodeCount === 1;
   const allAtOnce = single || restartMode === 'simultaneous';
   const labels: Record<NodeRole, string> = {
     master: t('Masters ({{n}})', { n: roleCounts.master }),
