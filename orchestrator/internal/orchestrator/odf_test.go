@@ -34,8 +34,8 @@ func TestODFNodesAndManifests(t *testing.T) {
 		t.Fatalf("osds = %d", osds)
 	}
 	docs := strings.Split(strings.TrimSuffix(lv, "---\n"), "\n---\n")
-	if len(docs) != 1 {
-		t.Fatalf("one LocalVolume for identical nodes, got %d:\n%s", len(docs), lv)
+	if len(docs) != 3 || !strings.Contains(docs[0], "name: sos-data-disks-w0") {
+		t.Fatalf("one LocalVolume per node, named after it, got %d:\n%s", len(docs), lv)
 	}
 	var local struct {
 		Kind string
@@ -56,7 +56,7 @@ func TestODFNodesAndManifests(t *testing.T) {
 		t.Fatalf("LocalVolume YAML: %v\n%s", err, docs[0])
 	}
 	dev := local.Spec.StorageClassDevices[0]
-	if local.Kind != "LocalVolume" || len(local.Spec.NodeSelector.NodeSelectorTerms[0].MatchExpressions[0].Values) != 3 ||
+	if local.Kind != "LocalVolume" || len(local.Spec.NodeSelector.NodeSelectorTerms[0].MatchExpressions[0].Values) != 1 ||
 		dev.StorageClassName != odfStorageClass || dev.VolumeMode != "Block" || len(dev.DevicePaths) != 2 {
 		t.Fatalf("LocalVolume: %+v", local)
 	}
@@ -77,7 +77,8 @@ func TestODFNodesAndManifests(t *testing.T) {
 		t.Fatalf("StorageCluster: %+v", cluster.Spec)
 	}
 
-	// Compact: the masters, and different disks -> separate LocalVolumes.
+	// Compact: the masters. A disk added later only grows a node's
+	// LocalVolume; its name stays, so no disk moves to another one.
 	compact := nodes[:3]
 	nc.Spec.NodeNames = compact
 	nc.Spec.DataDisks = []crd.DataDiskSet{{Count: 1, SizeGi: 100, Roles: []string{"master"}}}
@@ -85,9 +86,17 @@ func TestODFNodesAndManifests(t *testing.T) {
 	if len(got) != 3 || got[0].name != "m0" {
 		t.Fatalf("compact: %+v", got)
 	}
+	before, _, _ := odfManifests(got)
 	got[2].paths = append(got[2].paths, "/dev/disk/by-id/virtio-sos-data-2")
-	if lv, _, osds := odfManifests(got); strings.Count(lv, "kind: LocalVolume") != 2 || osds != 4 {
-		t.Fatalf("mixed nodes: %d LocalVolumes, %d osds", strings.Count(lv, "kind: LocalVolume"), osds)
+	after, _, osds := odfManifests(got)
+	if strings.Count(after, "kind: LocalVolume") != 3 || osds != 4 ||
+		!strings.Contains(after, "devicePaths: [/dev/disk/by-id/virtio-sos-data-1, /dev/disk/by-id/virtio-sos-data-2]") {
+		t.Fatalf("grown node:\n%s", after)
+	}
+	for _, n := range []string{"m0", "m1", "m2"} {
+		if !strings.Contains(before, "name: sos-data-disks-"+n) || !strings.Contains(after, "name: sos-data-disks-"+n) {
+			t.Fatalf("LocalVolume of %s renamed", n)
+		}
 	}
 }
 
@@ -135,6 +144,7 @@ case "$args" in
   "get console.operator cluster -o jsonpath="*) printf '["kubevirt-plugin"]' ;;
   "get storagesystem "*) ;;
   "get storagecluster "*) printf Ready ;;
+  "get pvc -n openshift-storage -o jsonpath="*) printf 'Bound\nBound\nBound\n' ;;
   "get sc -o jsonpath="*) ;;
   "get sc ocs-storagecluster-ceph-rbd") ;;
   "apply -f -") echo "APPLY $(cat)" >>"$FAKE_LOG" ;;

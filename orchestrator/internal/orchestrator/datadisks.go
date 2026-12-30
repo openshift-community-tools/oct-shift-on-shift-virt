@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/OOsemka/oct-shift-on-shift-virt/orchestrator/internal/crd"
@@ -28,35 +29,43 @@ func (a dataDiskAccess) migratable() bool { return len(a.modes) == 1 && a.modes[
 // dataDiskAccessFor decides the access of data disks on class sc. The VM
 // class binds RWX Block (the root disks need it), so disks on it get the
 // same; another class gets RWX Block when its CDI StorageProfile offers it,
-// else whatever the profile prefers, else RWO.
-func (s *StepExecutor) dataDiskAccessFor(ctx context.Context, nc *crd.NestedCluster, sc string) dataDiskAccess {
+// else whatever the profile prefers, else (no profile, or an empty one) RWO.
+// Any other error is returned: a passing API error must not make the disks
+// RWO, and so the nodes unmigratable, for good.
+func (s *StepExecutor) dataDiskAccessFor(ctx context.Context, nc *crd.NestedCluster, sc string) (dataDiskAccess, error) {
 	if sc == nc.Spec.StorageClassName {
-		return accessRWXBlock
+		return accessRWXBlock, nil
 	}
 	sets, err := s.hostClaimPropertySets(ctx, sc)
-	if err != nil || len(sets) == 0 {
-		return accessRWO
+	if apierrors.IsNotFound(err) || errors.Is(err, errNoClaimPropertySets) || (err == nil && len(sets) == 0) {
+		return accessRWO, nil
+	}
+	if err != nil {
+		return dataDiskAccess{}, fmt.Errorf("reading the StorageProfile of %s: %w", sc, err)
 	}
 	for _, set := range sets {
 		if set.VolumeMode == "Block" {
 			for _, m := range set.AccessModes {
 				if m == "ReadWriteMany" {
-					return accessRWXBlock
+					return accessRWXBlock, nil
 				}
 			}
 		}
 	}
-	return accessProfile
+	return accessProfile, nil
 }
 
 // vmDataDisks resolves the data disks of node VM vm (role) for k8s.CreateVM.
 // access caches dataDiskAccessFor per class across the cluster's VMs.
-func (s *StepExecutor) vmDataDisks(ctx context.Context, nc *crd.NestedCluster, vm, role string, access map[string]dataDiskAccess) []k8s.VMDataDisk {
+func (s *StepExecutor) vmDataDisks(ctx context.Context, nc *crd.NestedCluster, vm, role string, access map[string]dataDiskAccess) ([]k8s.VMDataDisk, error) {
 	var out []k8s.VMDataDisk
 	for _, d := range nc.Spec.DataDisksFor(role) {
 		a, seen := access[d.StorageClassName]
 		if !seen {
-			a = s.dataDiskAccessFor(ctx, nc, d.StorageClassName)
+			var err error
+			if a, err = s.dataDiskAccessFor(ctx, nc, d.StorageClassName); err != nil {
+				return nil, err
+			}
 			access[d.StorageClassName] = a
 			if !a.migratable() {
 				s.logger.WithCluster(nc.Spec.ClusterName).WithComponent("data-disks").Info(
@@ -69,7 +78,7 @@ func (s *StepExecutor) vmDataDisks(ctx context.Context, nc *crd.NestedCluster, v
 			StorageClassName: d.StorageClassName, AccessModes: a.modes, VolumeMode: a.volumeMode,
 		})
 	}
-	return out
+	return out, nil
 }
 
 // AddDataDisks is the day-2 step of phase AddDataDisks: every node VM gets the
@@ -94,7 +103,10 @@ func (s *StepExecutor) AddDataDisks(ctx context.Context, nc *crd.NestedCluster) 
 	pvcs := s.client.Clientset.CoreV1().PersistentVolumeClaims(ns)
 	for _, vm := range nodeVMs(vms) {
 		name := vm.GetName()
-		d := s.vmDataDisks(ctx, nc, name, vm.GetLabels()["oct-shift-on-shift-virt/role"], access)
+		d, err := s.vmDataDisks(ctx, nc, name, vm.GetLabels()["oct-shift-on-shift-virt/role"], access)
+		if err != nil {
+			return err
+		}
 		disks[name], nodes = d, append(nodes, name)
 		for _, x := range d {
 			if _, err := pvcs.Get(ctx, x.DVName, metav1.GetOptions{}); apierrors.IsNotFound(err) {
@@ -112,7 +124,9 @@ func (s *StepExecutor) AddDataDisks(ctx context.Context, nc *crd.NestedCluster) 
 		return err
 	}
 	if quota && missing > 0 {
-		if _, err := s.ensureStorageQuotaWith(ctx, nc, 2*missing); err != nil {
+		// 2.2x: CDI also grows Filesystem-mode volumes (target and prime) by
+		// about 5% for the file system.
+		if _, err := s.ensureStorageQuotaWith(ctx, nc, 2*missing+missing/5); err != nil {
 			return err
 		}
 	}

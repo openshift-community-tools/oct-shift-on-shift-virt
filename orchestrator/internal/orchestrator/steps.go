@@ -380,7 +380,11 @@ func (s *StepExecutor) createVMs(ctx context.Context, nc *crd.NestedCluster) err
 			return fmt.Errorf("preseeding %s IP: %w", node.Name, err)
 		}
 
-		_, err := s.client.CreateVM(ctx, k8s.VMCreateParams{
+		dataDisks, err := s.vmDataDisks(ctx, nc, node.Name, node.Role, dataDiskAccess)
+		if err != nil {
+			return fmt.Errorf("data disks of %s: %w", node.Name, err)
+		}
+		_, err = s.client.CreateVM(ctx, k8s.VMCreateParams{
 			Name:             node.Name,
 			Namespace:        nc.Spec.Namespace,
 			ClusterName:      nc.Spec.ClusterName,
@@ -392,7 +396,7 @@ func (s *StepExecutor) createVMs(ctx context.Context, nc *crd.NestedCluster) err
 			MACAddress:       mac,
 			UDNName:          nc.Spec.ClusterName,
 			NestedVirt:       nc.Spec.Virtualization.Enabled,
-			DataDisks:        s.vmDataDisks(ctx, nc, node.Name, node.Role, dataDiskAccess),
+			DataDisks:        dataDisks,
 		})
 		if err != nil {
 			return fmt.Errorf("creating VM %s: %w", node.Name, err)

@@ -366,7 +366,11 @@ func (s *StepExecutor) cloneVMs(ctx context.Context, nc *crd.NestedCluster) erro
 		if !isBastion {
 			// The clone's own data disks (blank; a master has none).
 			role := vm.GetLabels()["oct-shift-on-shift-virt/role"]
-			if err := k8s.AddDataDisks(obj, s.vmDataDisks(ctx, nc, name, role, dataDiskAccess)); err != nil {
+			disks, err := s.vmDataDisks(ctx, nc, name, role, dataDiskAccess)
+			if err == nil {
+				err = k8s.AddDataDisks(obj, disks)
+			}
+			if err != nil {
 				return fmt.Errorf("VM %s data disks: %w", name, err)
 			}
 		}

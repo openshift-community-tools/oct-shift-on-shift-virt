@@ -87,3 +87,28 @@ func TestAddDataDisksRefusals(t *testing.T) {
 		}
 	}
 }
+
+// After a failed addition, a retry re-runs the attach without a new entry.
+func TestAddDataDisksRetry(t *testing.T) {
+	spec := compactDay2Spec()
+	spec["dataDisks"] = []interface{}{map[string]interface{}{"count": int64(1), "sizeGi": int64(50), "roles": []interface{}{"master"}}}
+	failed := map[string]interface{}{"type": "DataDisksReady", "status": "False", "reason": "AttachFailed", "message": "x", "lastTransitionTime": "2026-12-30T00:00:00Z"}
+	rec, after := postDataDisks(t, day2Cluster("Ready", spec, failed), `{"retry": true}`)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("got %d: %s", rec.Code, rec.Body.String())
+	}
+	if dd, _, _ := unstructured.NestedSlice(after.Object, "spec", "dataDisks"); len(dd) != 1 {
+		t.Fatalf("a retry adds no entry: %v", dd)
+	}
+	if p, _, _ := unstructured.NestedString(after.Object, "status", "phase"); p != "AddDataDisks" {
+		t.Errorf("phase = %q", p)
+	}
+	// Refused: disks already attached, or a retry that also asks for disks.
+	ok := ready("DataDisksReady")
+	if rec, _ := postDataDisks(t, day2Cluster("Ready", spec, ok), `{"retry": true}`); rec.Code != http.StatusBadRequest {
+		t.Errorf("retry with every disk attached: %d", rec.Code)
+	}
+	if rec, _ := postDataDisks(t, day2Cluster("Ready", spec, failed), `{"retry": true, "count": 1, "sizeGi": 10}`); rec.Code != http.StatusBadRequest {
+		t.Errorf("retry with disks: %d", rec.Code)
+	}
+}

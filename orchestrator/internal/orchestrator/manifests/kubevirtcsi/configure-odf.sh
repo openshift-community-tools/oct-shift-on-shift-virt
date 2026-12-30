@@ -20,9 +20,10 @@ subscribe() {
   fi
   poll 600 $N get packagemanifest "$pkg" -n openshift-marketplace ||
     fatal "package $pkg not offered by the cluster's catalogs (redhat-operators needs the Red Hat pull secret)"
-  ch=$($N get packagemanifest "$pkg" -n openshift-marketplace -o jsonpath='{.status.defaultChannel}')
+  ch=$($N get packagemanifest "$pkg" -n openshift-marketplace -o jsonpath='{.status.defaultChannel}') ||
+    fatal "cannot read the default channel of $pkg"
   [ -n "$ch" ] || fatal "package $pkg has no default channel"
-  cat <<YAML | $N apply -f - >/dev/null
+  cat <<YAML | $N apply -f - >/dev/null || fatal "cannot subscribe to $pkg"
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -79,14 +80,17 @@ echo "OK ODF operator installed"
 poll 600 $N get crd storageclusters.ocs.openshift.io || fatal "StorageCluster CRD missing"
 
 # The ODF console pages (plugin odf-console), when the operator made the plugin.
+# Optional: a failure here only warns.
 if $N get consoleplugin odf-console >/dev/null 2>&1; then
-  plugins=$($N get console.operator cluster -o jsonpath='{.spec.plugins}')
+  plugins=$($N get console.operator cluster -o jsonpath='{.spec.plugins}' 2>/dev/null) || plugins=unknown
   case "$plugins" in
-    *'"odf-console"'*) ;;
-    ''|'[]') $N patch console.operator cluster --type=merge -p '{"spec":{"plugins":["odf-console"]}}' >/dev/null ;;
-    *) $N patch console.operator cluster --type=json -p '[{"op":"add","path":"/spec/plugins/-","value":"odf-console"}]' >/dev/null ;;
+    *'"odf-console"'*) echo "OK ODF console plugin already enabled" ;;
+    unknown) echo "WARN: cannot read the console plugins; enable odf-console by hand" ;;
+    ''|'[]') $N patch console.operator cluster --type=merge -p '{"spec":{"plugins":["odf-console"]}}' >/dev/null &&
+      echo "OK ODF console plugin enabled" || echo "WARN: odf-console plugin not enabled" ;;
+    *) $N patch console.operator cluster --type=json -p '[{"op":"add","path":"/spec/plugins/-","value":"odf-console"}]' >/dev/null &&
+      echo "OK ODF console plugin enabled" || echo "WARN: odf-console plugin not enabled" ;;
   esac
-  echo "OK ODF console plugin enabled"
 fi
 
 $N apply -f /tmp/storagecluster.yaml >/dev/null || fatal "cannot apply the StorageCluster"
@@ -102,8 +106,17 @@ spec: {kind: storagecluster.ocs.openshift.io/v1, name: ocs-storagecluster, names
 YAML
 fi
 sc_ready() { [ "$($N get storagecluster ocs-storagecluster -n openshift-storage -o jsonpath='{.status.phase}')" = Ready ]; }
+# The device set's PVCs, one per OSD, all Bound: on a re-run with more disks the
+# StorageCluster can still say Ready before the new OSDs exist.
+osd_pvcs_ok() {
+  local n
+  n=$($N get pvc -n openshift-storage -o jsonpath="{range .items[?(@.spec.storageClassName==\"$ODF_STORAGE_CLASS\")]}{.status.phase}{\"\\n\"}{end}" | grep -c '^Bound$')
+  [ "$n" -ge "$ODF_PVS" ]
+}
 poll 2700 sc_ready || fatal "the StorageCluster did not become Ready within 45 minutes (phase $($N get storagecluster ocs-storagecluster -n openshift-storage -o jsonpath='{.status.phase}'); check the openshift-storage pods)"
-echo "OK StorageCluster Ready"
+poll 900 osd_pvcs_ok || fatal "the StorageCluster has fewer than $ODF_PVS bound OSD volumes after 15 minutes (check the device set PVCs in openshift-storage)"
+poll 900 sc_ready || fatal "the StorageCluster is not Ready after adding its OSDs"
+echo "OK StorageCluster Ready with $ODF_PVS OSD volumes"
 
 # 3. Without the KubeVirt CSI driver there is no default class: use ODF's RBD.
 if [ "${ODF_DEFAULT_SC:-no}" = yes ] &&

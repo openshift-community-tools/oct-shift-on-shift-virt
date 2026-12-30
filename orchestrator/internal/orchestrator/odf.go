@@ -3,7 +3,6 @@ package orchestrator
 import (
 	"context"
 	"fmt"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -25,7 +24,7 @@ import (
 //   - LocalVolumes list the data disks by their by-id paths
 //     (/dev/disk/by-id/virtio-sos-data-<n>), never a device filter, so the
 //     KubeVirt CSI volumes (SCSI disks) on the same nodes are never taken.
-//     Nodes with the same disks share one LocalVolume.
+//     One LocalVolume per node (sos-data-disks-<node>).
 //   - The StorageCluster uses flexible scaling (failure domain host): one
 //     device set, replica 1, count = every data disk, so each disk is an OSD
 //     and the pools still keep 3 copies on different nodes. Lean resource
@@ -66,26 +65,18 @@ func odfNodes(nc *crd.NestedCluster, nodes []crd.NodeNameEntry) []odfNode {
 	return out
 }
 
-// odfManifests renders the LocalVolumes (one per distinct set of disks) and
-// the StorageCluster for these nodes, and returns the number of OSDs.
+// odfManifests renders the LocalVolumes (one per node, named after it: the
+// name never changes and its paths only grow, so a re-run with more disks
+// never moves a disk to another LocalVolume) and the StorageCluster, and
+// returns the number of OSDs.
 func odfManifests(nodes []odfNode) (localVolumes, storageCluster string, osds int) {
-	groups := map[string][]string{} // joined paths -> node names
-	for _, n := range nodes {
-		key := strings.Join(n.paths, ",")
-		groups[key] = append(groups[key], n.name)
-		osds += len(n.paths)
-	}
-	keys := make([]string, 0, len(groups))
-	for k := range groups {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
 	var b strings.Builder
-	for i, k := range keys {
+	for _, n := range nodes {
+		osds += len(n.paths)
 		fmt.Fprintf(&b, `apiVersion: local.storage.openshift.io/v1
 kind: LocalVolume
 metadata:
-  name: sos-data-disks-%d
+  name: sos-data-disks-%s
   namespace: openshift-local-storage
 spec:
   nodeSelector:
@@ -99,7 +90,7 @@ spec:
     volumeMode: Block
     devicePaths: [%s]
 ---
-`, i, strings.Join(groups[k], ", "), odfStorageClass, strings.ReplaceAll(k, ",", ", "))
+`, n.name, n.name, odfStorageClass, strings.Join(n.paths, ", "))
 	}
 	localVolumes = b.String()
 	storageCluster = fmt.Sprintf(`apiVersion: ocs.openshift.io/v1
@@ -167,7 +158,7 @@ func (s *StepExecutor) configureODF(ctx context.Context, nc *crd.NestedCluster) 
 		{Name: "ODF_LOCALVOLUMES", Value: localVolumes},
 		{Name: "ODF_STORAGECLUSTER", Value: storageCluster},
 		{Name: "ODF_DEFAULT_SC", Value: defaultSC},
-	}, 100*time.Minute) // operators + StorageCluster; the script's waits add up to ~90 min
+	}, 160*time.Minute) // operators + StorageCluster: the script's waits add up to ~150 min
 	if err != nil {
 		log.Error("ODF not installed (cluster still healthy)", "error", err.Error())
 		setCondition(nc, crd.ConditionODFReady, metav1.ConditionFalse, "ConfigureFailed", err.Error())

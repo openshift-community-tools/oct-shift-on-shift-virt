@@ -53,7 +53,7 @@ func (s *Server) addDataDisks(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusConflict, errDay2Busy.Error())
 		return
 	}
-	if sc := req.StorageClassName; sc != "" {
+	if sc := req.StorageClassName; sc != "" && !req.Retry {
 		if _, err := s.client.Clientset.StorageV1().StorageClasses().Get(r.Context(), sc, metav1.GetOptions{}); err != nil {
 			if apierrors.IsNotFound(err) {
 				s.writeError(w, http.StatusBadRequest, fmt.Sprintf("host StorageClass %q does not exist", sc))
@@ -109,6 +109,9 @@ func (s *Server) addDataDisks(w http.ResponseWriter, r *http.Request) {
 	}
 	roles := nc.Spec.RolesOf(req.Set())
 	msg := fmt.Sprintf("Adding data disks: %d x %d GiB on the %s nodes", req.Count, req.SizeGi, strings.Join(roles, ", "))
+	if req.Retry {
+		msg = "Attaching the data disks again (the nodes still without them restart)"
+	}
 	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		cur, gerr := res.Get(r.Context(), name, metav1.GetOptions{})
 		if gerr != nil {

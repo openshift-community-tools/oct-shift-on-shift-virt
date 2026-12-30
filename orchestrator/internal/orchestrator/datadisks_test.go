@@ -51,14 +51,20 @@ func TestDataDiskAccessFor(t *testing.T) {
 	for sc, want := range map[string]dataDiskAccess{
 		"vm-class": accessRWXBlock, "ceph-rbd": accessRWXBlock, "lvms": accessProfile, "unknown": accessRWO, "missing": accessRWO,
 	} {
-		got := s.dataDiskAccessFor(ctx, nc, sc)
+		got, err := s.dataDiskAccessFor(ctx, nc, sc)
+		if err != nil {
+			t.Fatalf("%s: %v", sc, err)
+		}
 		if len(got.modes) != len(want.modes) || got.volumeMode != want.volumeMode || (len(want.modes) > 0 && got.modes[0] != want.modes[0]) {
 			t.Errorf("%s: got %+v, want %+v", sc, got, want)
 		}
 	}
 	nc.Spec.Masters.Count = 3
 	nc.Spec.DataDisks = []crd.DataDiskSet{{Count: 1, SizeGi: 100}, {Count: 1, SizeGi: 200, StorageClassName: "lvms"}}
-	disks := s.vmDataDisks(ctx, nc, "c1-master-0", "master", map[string]dataDiskAccess{})
+	disks, err := s.vmDataDisks(ctx, nc, "c1-master-0", "master", map[string]dataDiskAccess{})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(disks) != 2 || disks[0].DVName != "c1-master-0-data-1" || disks[0].VolumeMode != "Block" ||
 		disks[1].StorageClassName != "lvms" || len(disks[1].AccessModes) != 0 {
 		t.Fatalf("vmDataDisks: %+v", disks)
@@ -105,7 +111,10 @@ func TestCloneVMGetsItsOwnDataDisks(t *testing.T) {
 	s := NewStepExecutor(&k8s.Client{}, logging.New())
 	nc := &crd.NestedCluster{Spec: crd.NestedClusterSpec{ClusterName: "c1", StorageClassName: "rbd",
 		Masters: crd.NodeSizing{Count: 3}, DataDisks: []crd.DataDiskSet{{Count: 2, SizeGi: 100}}}}
-	disks := s.vmDataDisks(context.Background(), nc, "cluster-master-0", master.GetLabels()["oct-shift-on-shift-virt/role"], map[string]dataDiskAccess{})
+	disks, err := s.vmDataDisks(context.Background(), nc, "cluster-master-0", master.GetLabels()["oct-shift-on-shift-virt/role"], map[string]dataDiskAccess{})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := k8s.AddDataDisks(obj, disks); err != nil {
 		t.Fatal(err)
 	}

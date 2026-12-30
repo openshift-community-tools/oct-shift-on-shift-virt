@@ -4,6 +4,7 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"sort"
@@ -396,6 +397,9 @@ func nestedClaimPropertySets(host []claimPropertySet) (sets []claimPropertySet, 
 	return sets, rwxBlock
 }
 
+// errNoClaimPropertySets: the class's StorageProfile names no access modes.
+var errNoClaimPropertySets = errors.New("no claimPropertySets")
+
 // hostClaimPropertySets reads the host StorageProfile of the infra class. An
 // error means "unknown", and callers must fall back to the RWO-only sets.
 func (s *StepExecutor) hostClaimPropertySets(ctx context.Context, sc string) ([]claimPropertySet, error) {
@@ -407,7 +411,7 @@ func (s *StepExecutor) hostClaimPropertySets(ctx context.Context, sc string) ([]
 	}
 	raw, found, err := unstructured.NestedSlice(sp.Object, "status", "claimPropertySets")
 	if err != nil || !found {
-		return nil, fmt.Errorf("host StorageProfile %s has no claimPropertySets", sc)
+		return nil, fmt.Errorf("host StorageProfile %s: %w", sc, errNoClaimPropertySets)
 	}
 	var out []claimPropertySet
 	b, _ := json.Marshal(raw)
