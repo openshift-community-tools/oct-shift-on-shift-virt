@@ -393,6 +393,11 @@ func (e *Engine) reconcile(ctx context.Context, nc *crd.NestedCluster) {
 		// A new cluster (also one applied with oc, bypassing the API): fail
 		// before anything is created if the network settings cannot work.
 		// Existing clusters are not re-checked so an upgrade never fails them.
+		if err := nc.Spec.ValidateDataDisks(); err != nil {
+			log.Error("refusing to install", "error", err.Error())
+			e.updateStatus(ctx, nc, crd.PhaseFailed, err.Error())
+			return
+		}
 		if err := nc.Spec.ValidateNetwork(); err != nil {
 			log.Error("refusing to install", "error", err.Error())
 			e.updateStatus(ctx, nc, crd.PhaseFailed, err.Error())

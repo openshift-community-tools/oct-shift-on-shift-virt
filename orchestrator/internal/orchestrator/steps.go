@@ -368,6 +368,7 @@ func (s *StepExecutor) createVMs(ctx context.Context, nc *crd.NestedCluster) err
 	log.Info("IP plan preseeded", "network", plan.NetworkName,
 		"bastion", p(plan.Bastion), "masters", fmt.Sprint(plan.Masters))
 
+	dataDiskAccess := map[string]dataDiskAccess{}
 	for i, node := range nodes {
 		nodeLog := log.WithNode(node.Name)
 		sizing := s.sizingForRole(nc, node.Role)
@@ -389,6 +390,7 @@ func (s *StepExecutor) createVMs(ctx context.Context, nc *crd.NestedCluster) err
 			MACAddress:       mac,
 			UDNName:          nc.Spec.ClusterName,
 			NestedVirt:       nc.Spec.Virtualization.Enabled,
+			DataDisks:        s.vmDataDisks(ctx, nc, node.Name, node.Role, dataDiskAccess),
 		})
 		if err != nil {
 			return fmt.Errorf("creating VM %s: %w", node.Name, err)

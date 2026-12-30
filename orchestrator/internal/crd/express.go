@@ -25,6 +25,8 @@ func ApplyMaster(spec *NestedClusterSpec, master *NestedCluster) error {
 	// Nested storage and virtualization are not part of the master: the clone
 	// adds them after it is ready (ConfigureStorage/ConfigureVirtualization in
 	// ClonePhaseOrder), so spec.storage/virtualization stay as requested.
+	// Data disks neither (a master has none): spec.dataDisks stays as
+	// requested and CloneVMs gives the clone's VMs blank ones.
 	spec.ExternalAccess.HostRoutes = true
 	return nil
 }

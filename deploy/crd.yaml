@@ -51,6 +51,8 @@ spec:
               x-kubernetes-validations:
                 - rule: "(has(self.distribution) ? self.distribution : 'OpenShift') == (has(oldSelf.distribution) ? oldSelf.distribution : 'OpenShift')"
                   message: spec.distribution cannot change after the cluster is created
+                - rule: "!has(oldSelf.dataDisks) || (has(self.dataDisks) && size(self.dataDisks) >= size(oldSelf.dataDisks) && (size(oldSelf.dataDisks) < 1 || self.dataDisks[0] == oldSelf.dataDisks[0]) && (size(oldSelf.dataDisks) < 2 || self.dataDisks[1] == oldSelf.dataDisks[1]) && (size(oldSelf.dataDisks) < 3 || self.dataDisks[2] == oldSelf.dataDisks[2]) && (size(oldSelf.dataDisks) < 4 || self.dataDisks[3] == oldSelf.dataDisks[3]))"
+                  message: spec.dataDisks entries cannot change or be removed; add disks with a new entry
               required:
                 - clusterName
                 - baseDomain
@@ -297,6 +299,48 @@ spec:
                   properties:
                     enabled:
                       type: boolean
+                dataDisks:
+                  type: array
+                  maxItems: 4
+                  x-kubernetes-list-type: atomic
+                  description: >-
+                    Extra blank disks on the node VMs, for a storage system inside the nested cluster (ODF on
+                    attached devices, Rook, ...), with or without the KubeVirt CSI driver. Each entry adds count
+                    disks of sizeGi to every node of its roles. virtio disks with serial sos-data-<n>
+                    (/dev/disk/by-id/virtio-sos-data-<n>). Entries cannot change or be removed; a new entry adds
+                    disks (on a Ready cluster through the API, with a node restart).
+                  items:
+                    type: object
+                    required:
+                      - count
+                      - sizeGi
+                    properties:
+                      count:
+                        type: integer
+                        minimum: 1
+                        maximum: 4
+                        description: Disks per node of the selected roles.
+                      sizeGi:
+                        type: integer
+                        minimum: 10
+                        maximum: 65536
+                      roles:
+                        type: array
+                        maxItems: 3
+                        x-kubernetes-list-type: set
+                        description: Node roles that get the disks. Empty means the workers if any, else the masters.
+                        items:
+                          type: string
+                          enum:
+                            - master
+                            - worker
+                            - infra
+                      storageClassName:
+                        type: string
+                        maxLength: 253
+                        description: >-
+                          Host StorageClass for these disks. Empty means spec.storageClassName. RWX Block keeps the
+                          nodes live-migratable.
                 bastion:
                   type: object
                   description: >-

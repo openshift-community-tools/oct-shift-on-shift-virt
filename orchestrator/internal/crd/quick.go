@@ -226,6 +226,16 @@ func BuildQuickSpec(name string, s LabSettings, hasPullSecret bool, pool *IPPool
 		}
 	}
 	spec.Virtualization = VirtualizationConfig{Enabled: s.NestedVirtualization}
+	if s.DataDiskCount > 0 {
+		size := s.DataDiskSizeGi
+		if size <= 0 {
+			size = 100
+		}
+		spec.DataDisks = []DataDiskSet{{Count: s.DataDiskCount, SizeGi: size}}
+		if err := spec.ValidateDataDisks(); err != nil {
+			problems = append(problems, "the lab defaults' data disks: "+err.Error())
+		}
+	}
 	if pool != nil {
 		spec.ExternalAccess = ExternalAccessConfig{
 			NADName:      pool.Spec.NADName,

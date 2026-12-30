@@ -102,6 +102,11 @@ func ParseCIDRInfo(cidr string) (gateway string, prefixLen int, err error) {
 	return gw.String(), ones, nil
 }
 
+// RootDevice is the node VMs' root disk as the guest sees it: the first
+// virtio disk (k8s.CreateVM lists it first; data disks follow it, the ISO
+// cdrom is SATA).
+const RootDevice = "/dev/vda"
+
 // GenerateAgentConfig creates agent-config.yaml for the agent-based installer.
 // NMState networkConfig with static IPs is NOT included because OVN-K DHCP on
 // Primary cUDN networks always overrides NMState config. The DHCP lease from
@@ -115,7 +120,10 @@ func GenerateAgentConfig(spec crd.NestedClusterSpec, hosts []HostConfig) string 
 
 	var hostEntries []string
 	for _, h := range hosts {
-		entry := fmt.Sprintf("  - hostname: %s\n    role: %s", h.Name, h.Role)
+		// The install disk is the root disk, the VM's first virtio disk.
+		// Left to itself the installer picks among all eligible disks, and
+		// with data disks attached (spec.dataDisks) it could pick one of them.
+		entry := fmt.Sprintf("  - hostname: %s\n    role: %s\n    rootDeviceHints:\n      deviceName: %s", h.Name, h.Role, RootDevice)
 		if h.MAC != "" {
 			entry += fmt.Sprintf(`
     interfaces:

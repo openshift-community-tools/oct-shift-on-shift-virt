@@ -323,6 +323,12 @@ func (s *Server) createNestedCluster(ctx context.Context, spec crd.NestedCluster
 	if err := spec.ValidateNetwork(); err != nil {
 		return nil, http.StatusBadRequest, err
 	}
+	// Data disks fit the node layout; their roles are written out (the
+	// default follows the workers, so the stored spec says what it means).
+	if err := spec.ValidateDataDisks(); err != nil {
+		return nil, http.StatusBadRequest, err
+	}
+	spec.DataDisks = spec.DataDisksWithRoles()
 	if code, err := s.checkHostNetwork(ctx, &spec); err != nil {
 		return nil, code, err
 	}
