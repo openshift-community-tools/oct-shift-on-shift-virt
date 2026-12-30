@@ -173,3 +173,18 @@ func TestBuildQuickSpecDataDisks(t *testing.T) {
 		t.Fatalf("9 disks: problems %v", problems)
 	}
 }
+
+// The node list the wizard sends decides which roles exist: a stale worker
+// count on a compact cluster must not move the default to workers.
+func TestDataDiskRolesFollowNodeNames(t *testing.T) {
+	s := compactSpec()
+	s.Workers.Count = 2 // stale: the wizard's compact topology sends no workers
+	s.NodeNames = []NodeNameEntry{{Name: "m0", Role: "master"}, {Name: "m1", Role: "master"}, {Name: "m2", Role: "master"}}
+	if r := s.DefaultDataDiskRoles(); len(r) != 1 || r[0] != "master" {
+		t.Fatalf("default roles %v", r)
+	}
+	s.DataDisks = []DataDiskSet{{Count: 1, SizeGi: 100, Roles: []string{"worker"}}}
+	if err := s.ValidateDataDisks(); err == nil || !strings.Contains(err.Error(), "no worker nodes") {
+		t.Fatalf("workers from a stale count: %v", err)
+	}
+}

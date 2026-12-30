@@ -79,6 +79,8 @@ interface ClusterDetail {
     infra?: { count: number };
     storage?: { enabled?: boolean };
     virtualization?: { enabled?: boolean };
+    /** Blank disks for a storage system in the nested cluster (roles written out by the API). */
+    dataDisks?: Array<{ count: number; sizeGi: number; roles?: string[]; storageClassName?: string }>;
   };
   status: {
     phase: string;
@@ -516,6 +518,25 @@ const ClusterDetailPage: FC = () => {
                     {status.releaseVersion || cluster.spec.ocpVersion}
                   </DescriptionListDescription>
                 </DescriptionListGroup>
+                {(cluster.spec.dataDisks || []).length > 0 && (
+                  <DescriptionListGroup>
+                    <DescriptionListTerm>{t('Data disks')}</DescriptionListTerm>
+                    <DescriptionListDescription>
+                      {(cluster.spec.dataDisks || []).map((d, i) => (
+                        <div key={i}>
+                          {t('{{count}} x {{size}} GiB per node: {{roles}}', {
+                            count: d.count,
+                            size: d.sizeGi,
+                            roles: (d.roles || []).join(', '),
+                          })}
+                        </div>
+                      ))}
+                      <div className="pf-v6-u-color-200">
+                        {t('/dev/disk/by-id/virtio-sos-data-1, -2, ... on each node')}
+                      </div>
+                    </DescriptionListDescription>
+                  </DescriptionListGroup>
+                )}
                 <DescriptionListGroup>
                   <DescriptionListTerm>{t('Network plugin')}</DescriptionListTerm>
                   <DescriptionListDescription>

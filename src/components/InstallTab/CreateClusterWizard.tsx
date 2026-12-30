@@ -8,7 +8,7 @@ import {
   Wizard,
   WizardStep,
 } from '@patternfly/react-core';
-import { ClusterConfig, DEFAULT_CLUSTER_CONFIG, HostNetwork } from './types';
+import { ClusterConfig, DEFAULT_CLUSTER_CONFIG, HostNetwork, effectiveDataDisks } from './types';
 import ClusterBasicsStep from './ClusterBasicsStep';
 import TopologyStep from './TopologyStep';
 import VMSizingStep from './VMSizingStep';
@@ -121,6 +121,8 @@ const CreateClusterWizard: FC<Props> = ({ refreshKey = 0 }) => {
       const vips = internalVIPs(config.network.cudnSubnet);
       const deployConfig = {
         ...config,
+        // Roles without nodes (topology changed after they were picked) fall back to the default.
+        dataDisks: effectiveDataDisks(config),
         network: { ...config.network, ...(vips || {}) },
         externalAccess: {
           ...config.externalAccess,

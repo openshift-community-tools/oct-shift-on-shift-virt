@@ -358,6 +358,44 @@ const LabDefaultsTab: FC = () => {
             </div>
           )}
         </FormGroup>
+        <FormGroup label={t('Data disks on quick clusters')} fieldId="lab-data-disks" isStack>
+          <Checkbox
+            id="lab-data-disks"
+            isChecked={(settings.dataDiskCount || 0) > 0}
+            onChange={(_e, v) => update({ dataDiskCount: v ? 1 : 0, dataDiskSizeGi: settings.dataDiskSizeGi || 100 })}
+            label={t('Blank disks on every node, for a storage system installed later (ODF, Rook, ...)')}
+          />
+          {(settings.dataDiskCount || 0) > 0 && (
+            <div className="sos-lab-size">
+              <span>{t('Disks per node')}</span>
+              <NumberInput
+                id="lab-data-disk-count"
+                value={settings.dataDiskCount || 1}
+                min={1}
+                max={4}
+                onMinus={() => update({ dataDiskCount: Math.max(1, (settings.dataDiskCount || 1) - 1) })}
+                onPlus={() => update({ dataDiskCount: Math.min(4, (settings.dataDiskCount || 1) + 1) })}
+                onChange={(e) =>
+                  update({ dataDiskCount: Math.min(4, Math.max(1, parseInt((e.target as HTMLInputElement).value, 10) || 1)) })
+                }
+                widthChars={3}
+              />
+              <span>{t('GiB each')}</span>
+              <NumberInput
+                id="lab-data-disk-gi"
+                value={settings.dataDiskSizeGi || 100}
+                min={10}
+                max={65536}
+                onMinus={() => update({ dataDiskSizeGi: Math.max(10, (settings.dataDiskSizeGi || 100) - 50) })}
+                onPlus={() => update({ dataDiskSizeGi: Math.min(65536, (settings.dataDiskSizeGi || 100) + 50) })}
+                onChange={(e) =>
+                  update({ dataDiskSizeGi: Math.max(10, parseInt((e.target as HTMLInputElement).value, 10) || 100) })
+                }
+                widthChars={5}
+              />
+            </div>
+          )}
+        </FormGroup>
         {saveError && (
           <Alert variant="danger" isInline title={t('Could not save the lab defaults')}>
             {saveError}

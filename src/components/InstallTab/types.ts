@@ -99,6 +99,62 @@ export interface VirtualizationConfig {
   enabled: boolean;
 }
 
+export type NodeRole = 'master' | 'worker' | 'infra';
+
+/**
+ * Data disks (spec.dataDisks): count blank disks of sizeGi on every node of
+ * the roles, for a storage system the user installs (ODF, Rook, ...). The
+ * wizard manages one entry; day-2 additions append more. Empty
+ * storageClassName = the VM disks' class.
+ */
+export interface DataDiskSet {
+  count: number;
+  sizeGi: number;
+  roles: NodeRole[];
+  storageClassName: string;
+}
+
+/** Node VMs per role as the orchestrator will create them. */
+export function nodeRoleCounts(config: ClusterConfig): Record<NodeRole, number> {
+  const counts: Record<NodeRole, number> = { master: 0, worker: 0, infra: 0 };
+  if (config.nodeNames.length) {
+    config.nodeNames.forEach((n) => {
+      counts[n.role] += 1;
+    });
+    return counts;
+  }
+  counts.master = config.masters.count;
+  if (config.topology !== 'compact') counts.worker = config.workers.count;
+  if (config.topology === 'custom') counts.infra = config.infra.count;
+  return counts;
+}
+
+/** Same default as the orchestrator: the workers if any, else the masters. */
+export function defaultDataDiskRoles(config: ClusterConfig): NodeRole[] {
+  return nodeRoleCounts(config).worker > 0 ? ['worker'] : ['master'];
+}
+
+/**
+ * spec.dataDisks as the cluster gets it: roles without nodes (the topology
+ * changed after they were picked) fall back to the default.
+ */
+export function effectiveDataDisks(config: ClusterConfig): DataDiskSet[] {
+  const counts = nodeRoleCounts(config);
+  return config.dataDisks.map((d) => {
+    const roles = d.roles.filter((r) => counts[r] > 0);
+    return { ...d, roles: roles.length ? roles : defaultDataDiskRoles(config) };
+  });
+}
+
+/** Host storage of the data disks, in GiB. */
+export function dataDiskGi(config: ClusterConfig): number {
+  const counts = nodeRoleCounts(config);
+  return effectiveDataDisks(config).reduce(
+    (sum, d) => sum + d.count * d.sizeGi * d.roles.reduce((n, r) => n + counts[r], 0),
+    0,
+  );
+}
+
 export interface ClusterConfig {
   clusterName: string;
   baseDomain: string;
@@ -116,6 +172,7 @@ export interface ClusterConfig {
   storageClassName: string;
   storage: NestedStorageConfig;
   virtualization: VirtualizationConfig;
+  dataDisks: DataDiskSet[];
   pullSecret: string;
   sshKey: string;
   bastion: BastionConfig;
@@ -212,6 +269,7 @@ export const DEFAULT_CLUSTER_CONFIG: ClusterConfig = {
   storageClassName: '',
   storage: { enabled: false, infraStorageClassName: '', allowanceGi: 100 },
   virtualization: { enabled: false },
+  dataDisks: [],
   pullSecret: '',
   sshKey: '',
   bastion: { graphical: false, username: 'core', password: '' },

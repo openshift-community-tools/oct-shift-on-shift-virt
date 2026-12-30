@@ -54,7 +54,7 @@ func (d DataDisk) DVName(vm string) string { return vm + "-" + d.Name() }
 // DefaultDataDiskRoles is where data disks go when an entry names no roles:
 // the workers when there are any (ODF runs there), else the masters (compact).
 func (s NestedClusterSpec) DefaultDataDiskRoles() []string {
-	if s.Workers.Count > 0 {
+	if s.nodeCount("worker") > 0 {
 		return []string{"worker"}
 	}
 	return []string{"master"}
@@ -114,7 +114,18 @@ func (s NestedClusterSpec) DataDiskGi() int {
 	return total
 }
 
+// nodeCount is the number of node VMs of a role: spec.nodeNames when set
+// (the VMs CreateVMs makes, as the wizard sends them), else the counts.
 func (s NestedClusterSpec) nodeCount(role string) int {
+	if len(s.NodeNames) > 0 {
+		n := 0
+		for _, e := range s.NodeNames {
+			if e.Role == role {
+				n++
+			}
+		}
+		return n
+	}
 	switch role {
 	case "master":
 		return s.Masters.Count

@@ -45,6 +45,9 @@ export type LabSettings = {
   /** Install OpenShift Virtualization in quick clusters (implies nested storage). */
   nestedVirtualization?: boolean;
   /** Quick clusters publish the API and console through host routes. */
+  /** Data disks on every quick-cluster node (compact: the masters), on the VM class; 0 = none. */
+  dataDiskCount?: number;
+  dataDiskSizeGi?: number;
   publishHostRoutes?: boolean;
   /** Quick clusters also publish all their application routes. */
   publishAppRoutes?: boolean;
