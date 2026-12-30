@@ -115,7 +115,6 @@ const AddDataDisksModal: FC<Props> = ({ clusterName, roleCounts, vmStorageClass,
               onMinus={() => setSizeGi(Math.max(10, sizeGi - 50))}
               onPlus={() => setSizeGi(sizeGi + 50)}
               onChange={(e) => setSizeGi(Math.max(10, parseInt((e.target as HTMLInputElement).value, 10) || 10))}
-              unit="GiB"
             />
           </FormGroup>
           <FormGroup label={t('On which nodes')} fieldId="add-disk-roles">

@@ -319,7 +319,6 @@ const StorageStep: FC<Props> = ({ config, onChange }) => {
                   const v = parseInt((e.target as HTMLInputElement).value, 10);
                   setDisks({ sizeGi: Number.isNaN(v) ? 10 : Math.max(10, v) });
                 }}
-                unit="GiB"
               />
             </FormGroup>
             <FormGroup label={t('On which nodes')} fieldId="data-disk-roles">
