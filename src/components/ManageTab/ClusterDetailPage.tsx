@@ -148,7 +148,7 @@ const FEATURE_CONDITIONS: Array<{ type: string; label: string }> = [
   { type: 'StorageReady', label: 'Nested storage' },
   { type: 'VirtualizationReady', label: 'OpenShift Virtualization' },
   { type: 'HostRoutesReady', label: 'Host routes' },
-  { type: 'DataDisksReady', label: 'Data disks' },
+  { type: 'DataDisksReady', label: 'Data disks attached' },
   { type: 'ODFReady', label: 'OpenShift Data Foundation' },
   { type: 'Isolated', label: 'Isolated from its master' },
 ];

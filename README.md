@@ -102,7 +102,7 @@ A Ready cluster's page (Manage) offers **Add nested storage** and **Add OpenShif
 The Storage step's **Data disks on the nodes** attaches blank disks to the nested nodes, for a storage system you run in the nested cluster: ODF on attached devices, Rook, Portworx, and so on. It works with or without the nested storage above (or instead of it).
 
 - **What you choose:** disks per node (1–4), size, which nodes (the workers when there are any, else the masters), and the host StorageClass (the VM disks' class by default).
-- **What the nodes see:** virtio disks after the root disk, `/dev/disk/by-id/virtio-sos-data-1`, `-2`, … (the same names on every node), vendor `0x1af4`. The root disk stays `/dev/vda`; the install is pinned to it.
+- **What the nodes see:** virtio disks after the root disk, `/dev/disk/by-id/virtio-sos-data-1`, `-2`, … (the same names on every node), vendor `0x1af4`. The root disk stays `/dev/vda`; the install is pinned to it. They report as rotational, so a storage wizard filtering on SSD/NVMe skips them: choose all disk types, or use the paths.
 - **Keep your storage system off the nested storage volumes:** KubeVirt CSI attaches its volumes as SCSI disks (vendor `QEMU`) on the same nodes. Give your storage system the `by-id` paths above, or filter on the vendor `0x1af4`. For example, with the Local Storage Operator:
   ```yaml
   apiVersion: local.storage.openshift.io/v1

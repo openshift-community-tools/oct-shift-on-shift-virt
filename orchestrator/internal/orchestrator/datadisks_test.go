@@ -85,3 +85,40 @@ func TestStorageQuotaWithExtra(t *testing.T) {
 		t.Fatal("quota exists now")
 	}
 }
+
+// Express: a clone's node VM is the master's VM object copied (root disk
+// rewired to the clone's PVC) plus the clone's own blank data disks.
+func TestCloneVMGetsItsOwnDataDisks(t *testing.T) {
+	master := &unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "kubevirt.io/v1", "kind": "VirtualMachine",
+		"metadata": map[string]interface{}{"name": "cluster-master-0", "namespace": "m1-ns",
+			"labels": map[string]interface{}{"oct-shift-on-shift-virt/cluster": "m1", "oct-shift-on-shift-virt/role": "master"}},
+		"spec": map[string]interface{}{
+			"dataVolumeTemplates": []interface{}{map[string]interface{}{"metadata": map[string]interface{}{"name": "cluster-master-0-rootdisk"}}},
+			"template": map[string]interface{}{
+				"metadata": map[string]interface{}{"labels": map[string]interface{}{"oct-shift-on-shift-virt/cluster": "m1"}},
+				"spec": map[string]interface{}{
+					"domain":  map[string]interface{}{"devices": map[string]interface{}{"disks": []interface{}{map[string]interface{}{"name": "rootdisk"}}}},
+					"volumes": []interface{}{map[string]interface{}{"name": "rootdisk", "dataVolume": map[string]interface{}{"name": "cluster-master-0-rootdisk"}}},
+				}}}}}
+	obj := cloneVMObject(master, "cluster-master-0", "c1-ns", "m1", "c1", "cluster-master-0-rootdisk")
+	s := NewStepExecutor(&k8s.Client{}, logging.New())
+	nc := &crd.NestedCluster{Spec: crd.NestedClusterSpec{ClusterName: "c1", StorageClassName: "rbd",
+		Masters: crd.NodeSizing{Count: 3}, DataDisks: []crd.DataDiskSet{{Count: 2, SizeGi: 100}}}}
+	disks := s.vmDataDisks(context.Background(), nc, "cluster-master-0", master.GetLabels()["oct-shift-on-shift-virt/role"], map[string]dataDiskAccess{})
+	if err := k8s.AddDataDisks(obj, disks); err != nil {
+		t.Fatal(err)
+	}
+	vols, _, _ := unstructured.NestedSlice(obj.Object, "spec", "template", "spec", "volumes")
+	if len(vols) != 3 {
+		t.Fatalf("volumes: %v", vols)
+	}
+	root := vols[0].(map[string]interface{})
+	if root["persistentVolumeClaim"] == nil || root["dataVolume"] != nil {
+		t.Fatalf("root disk must stay on the clone's PVC: %v", root)
+	}
+	dvts, _, _ := unstructured.NestedSlice(obj.Object, "spec", "dataVolumeTemplates")
+	if len(dvts) != 2 || dvts[0].(map[string]interface{})["metadata"].(map[string]interface{})["name"] != "cluster-master-0-data-1" {
+		t.Fatalf("only the clone's blank data disks are templates: %v", dvts)
+	}
+}
