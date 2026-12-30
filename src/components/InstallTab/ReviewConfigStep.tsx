@@ -9,7 +9,7 @@ import {
   Spinner,
   TextArea,
 } from '@patternfly/react-core';
-import { ClusterConfig } from './types';
+import { ClusterConfig, NodeRole, effectiveDataDisks, nodeRoleCounts } from './types';
 import { previewConfig } from '../../utils/api';
 
 const I18N = 'plugin__oct-shift-on-shift-virt';
@@ -69,6 +69,27 @@ const ReviewConfigStep: FC<Props> = ({ config, onChange }) => {
           style={{ fontFamily: 'monospace', fontSize: '13px' }}
         />
       </FormGroup>
+
+      {config.dataDisks.length > 0 && (
+        <Alert variant="info" isInline title={t('Data disks')}>
+          {effectiveDataDisks(config).map((d) => {
+            const counts = nodeRoleCounts(config);
+            const names: Record<NodeRole, string> = { master: t('masters'), worker: t('workers'), infra: t('infra nodes') };
+            return (
+              <div key={`${d.count}-${d.sizeGi}-${d.roles.join()}`}>
+                {t('{{count}} x {{size}} GiB on each of the {{nodes}} ({{n}} nodes), class {{sc}}', {
+                  count: d.count,
+                  size: d.sizeGi,
+                  nodes: d.roles.map((r) => names[r]).join(', '),
+                  n: d.roles.reduce((sum, r) => sum + counts[r], 0),
+                  sc: d.storageClassName || config.storageClassName,
+                })}
+              </div>
+            );
+          })}
+          {config.odf.enabled && <div>{t('OpenShift Data Foundation (lean profile) is installed on them after the cluster is ready.')}</div>}
+        </Alert>
+      )}
 
       {config.clusterName && config.baseDomain && config.externalAccess.apiIP && (
         <Alert variant="info" isInline title={t('DNS Records')}>

@@ -8,7 +8,7 @@ import {
   Wizard,
   WizardStep,
 } from '@patternfly/react-core';
-import { ClusterConfig, DEFAULT_CLUSTER_CONFIG, HostNetwork } from './types';
+import { ClusterConfig, DEFAULT_CLUSTER_CONFIG, HostNetwork, effectiveDataDisks, odfCapacity } from './types';
 import ClusterBasicsStep from './ClusterBasicsStep';
 import TopologyStep from './TopologyStep';
 import VMSizingStep from './VMSizingStep';
@@ -109,7 +109,13 @@ const CreateClusterWizard: FC<Props> = ({ refreshKey = 0 }) => {
     !isOKD(config.distribution) && !config.pullSecret.trim() && !labDefaults?.pullSecretSet
       ? [{ field: 'pullSecret', key: 'Paste a pull secret on the Credentials step, or store one in the Lab Defaults tab.' }]
       : [];
-  const blocking = [...netProblems, ...eaProblems, ...credentialProblems];
+  // ODF needs data disks on 3 nodes it can run on (the orchestrator refuses otherwise).
+  const odfOn = config.odf.enabled && config.dataDisks.length > 0 && !isOKD(config.distribution);
+  const odfProblems: { field: string; key: string; values?: Record<string, string> }[] =
+    odfOn && odfCapacity(config).nodes < 3
+      ? [{ field: 'odf', key: 'ODF needs data disks on at least 3 nodes it can run on (Storage step).' }]
+      : [];
+  const blocking = [...netProblems, ...eaProblems, ...credentialProblems, ...odfProblems];
 
   const handleDeploy = async () => {
     if (blocking.length > 0) return;
@@ -121,6 +127,9 @@ const CreateClusterWizard: FC<Props> = ({ refreshKey = 0 }) => {
       const vips = internalVIPs(config.network.cudnSubnet);
       const deployConfig = {
         ...config,
+        // Roles without nodes (topology changed after they were picked) fall back to the default.
+        dataDisks: effectiveDataDisks(config),
+        odf: { enabled: odfOn },
         network: { ...config.network, ...(vips || {}) },
         externalAccess: {
           ...config.externalAccess,

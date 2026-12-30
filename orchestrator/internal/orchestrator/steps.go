@@ -124,6 +124,8 @@ func (s *StepExecutor) Execute(ctx context.Context, nc *crd.NestedCluster, phase
 		return s.configureStorage(ctx, nc)
 	case crd.PhaseConfigureVirtualization:
 		return s.configureVirtualization(ctx, nc)
+	case crd.PhaseConfigureODF:
+		return s.configureODF(ctx, nc)
 	case crd.PhaseReady:
 		// terminal state — never executed as a step. It is listed in
 		// PhaseOrder (so phase lookups resolve), but running it through
@@ -368,6 +370,7 @@ func (s *StepExecutor) createVMs(ctx context.Context, nc *crd.NestedCluster) err
 	log.Info("IP plan preseeded", "network", plan.NetworkName,
 		"bastion", p(plan.Bastion), "masters", fmt.Sprint(plan.Masters))
 
+	dataDiskAccess := map[string]dataDiskAccess{}
 	for i, node := range nodes {
 		nodeLog := log.WithNode(node.Name)
 		sizing := s.sizingForRole(nc, node.Role)
@@ -377,7 +380,11 @@ func (s *StepExecutor) createVMs(ctx context.Context, nc *crd.NestedCluster) err
 			return fmt.Errorf("preseeding %s IP: %w", node.Name, err)
 		}
 
-		_, err := s.client.CreateVM(ctx, k8s.VMCreateParams{
+		dataDisks, err := s.vmDataDisks(ctx, nc, node.Name, node.Role, dataDiskAccess)
+		if err != nil {
+			return fmt.Errorf("data disks of %s: %w", node.Name, err)
+		}
+		_, err = s.client.CreateVM(ctx, k8s.VMCreateParams{
 			Name:             node.Name,
 			Namespace:        nc.Spec.Namespace,
 			ClusterName:      nc.Spec.ClusterName,
@@ -389,6 +396,7 @@ func (s *StepExecutor) createVMs(ctx context.Context, nc *crd.NestedCluster) err
 			MACAddress:       mac,
 			UDNName:          nc.Spec.ClusterName,
 			NestedVirt:       nc.Spec.Virtualization.Enabled,
+			DataDisks:        dataDisks,
 		})
 		if err != nil {
 			return fmt.Errorf("creating VM %s: %w", node.Name, err)

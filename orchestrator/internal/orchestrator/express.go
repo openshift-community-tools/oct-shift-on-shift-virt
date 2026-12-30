@@ -296,6 +296,7 @@ func (s *StepExecutor) cloneVMs(ctx context.Context, nc *crd.NestedCluster) erro
 	network := "cluster_udn_" + nc.Spec.ClusterName
 	masterBastion, cloneBastion := bastionVMName(master.Spec.ClusterName), bastionVMName(nc.Spec.ClusterName)
 
+	dataDiskAccess := map[string]dataDiskAccess{}
 	for _, vm := range vms {
 		srcName := vm.GetName()
 		isBastion := srcName == masterBastion
@@ -362,6 +363,17 @@ func (s *StepExecutor) cloneVMs(ctx context.Context, nc *crd.NestedCluster) erro
 		}
 		// The VM, copied.
 		obj := cloneVMObject(&vm, name, dstNs, master.Spec.ClusterName, nc.Spec.ClusterName, dvName)
+		if !isBastion {
+			// The clone's own data disks (blank; a master has none).
+			role := vm.GetLabels()["oct-shift-on-shift-virt/role"]
+			disks, err := s.vmDataDisks(ctx, nc, name, role, dataDiskAccess)
+			if err == nil {
+				err = k8s.AddDataDisks(obj, disks)
+			}
+			if err != nil {
+				return fmt.Errorf("VM %s data disks: %w", name, err)
+			}
+		}
 		if isBastion {
 			cloudInit, err := s.cloneBastionUserData(ctx, nc, master, lb)
 			if err != nil {

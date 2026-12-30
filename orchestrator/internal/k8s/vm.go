@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/util/retry"
@@ -43,6 +44,63 @@ type VMCreateParams struct {
 	// Intel vmx) through to the guest, for clusters that run OpenShift
 	// Virtualization themselves.
 	NestedVirt bool
+	// DataDisks are extra blank disks (spec.dataDisks), after the root disk.
+	DataDisks []VMDataDisk
+}
+
+// VMDataDisk is one data disk of a node VM (crd.DataDisk, resolved).
+type VMDataDisk struct {
+	Name             string // disk and volume name in the VM: data-<n>
+	Serial           string // sos-data-<n>: /dev/disk/by-id/virtio-<serial>
+	DVName           string
+	SizeGi           int
+	StorageClassName string
+	// AccessModes and VolumeMode of the DataVolume; empty leaves them to
+	// CDI's StorageProfile for the class. RWX Block keeps the VM live-
+	// migratable; with anything else an eviction restarts it.
+	AccessModes []string
+	VolumeMode  string
+}
+
+// DataDiskParts returns the VM pieces of a data disk: the disk (virtio, with
+// its serial, after the root disk), the volume and the DataVolume template
+// (blank). Day-2 additions use the same pieces.
+func DataDiskParts(d VMDataDisk) (disk, volume, dvTemplate map[string]interface{}) {
+	disk = map[string]interface{}{
+		"name":   d.Name,
+		"serial": d.Serial,
+		"disk":   map[string]interface{}{"bus": "virtio"},
+		// An SDS (Ceph OSDs) on the disk: its I/O off the vCPU threads.
+		"dedicatedIOThread": true,
+	}
+	volume = map[string]interface{}{
+		"name":       d.Name,
+		"dataVolume": map[string]interface{}{"name": d.DVName},
+	}
+	storage := map[string]interface{}{
+		"resources": map[string]interface{}{
+			"requests": map[string]interface{}{"storage": fmt.Sprintf("%dGi", d.SizeGi)},
+		},
+		"storageClassName": d.StorageClassName,
+	}
+	if len(d.AccessModes) > 0 {
+		modes := make([]interface{}, 0, len(d.AccessModes))
+		for _, m := range d.AccessModes {
+			modes = append(modes, m)
+		}
+		storage["accessModes"] = modes
+	}
+	if d.VolumeMode != "" {
+		storage["volumeMode"] = d.VolumeMode
+	}
+	dvTemplate = map[string]interface{}{
+		"metadata": map[string]interface{}{"name": d.DVName},
+		"spec": map[string]interface{}{
+			"storage": storage,
+			"source":  map[string]interface{}{"blank": map[string]interface{}{}},
+		},
+	}
+	return disk, volume, dvTemplate
 }
 
 // spreadAffinity prefers a different host node for each VM of the same
@@ -233,6 +291,10 @@ func (c *Client) CreateVM(ctx context.Context, params VMCreateParams) (string, e
 				},
 			},
 		},
+	}
+
+	if err := AddDataDisks(vm, params.DataDisks); err != nil {
+		return "", fmt.Errorf("VM %s data disks: %w", params.Name, err)
 	}
 
 	created, err := c.DynamicClient.Resource(vmGVR).Namespace(params.Namespace).Create(ctx, vm, metav1.CreateOptions{})
@@ -934,4 +996,93 @@ func (c *Client) CreateInfraVM(ctx context.Context, p InfraVMParams) error {
 		return fmt.Errorf("creating infra VM %s: %w", p.Name, err)
 	}
 	return nil
+}
+
+// AddDataDisks appends data disks to a VM object (template disks and volumes,
+// and dataVolumeTemplates), skipping any already there by name.
+func AddDataDisks(vm *unstructured.Unstructured, disks []VMDataDisk) error {
+	if len(disks) == 0 {
+		return nil
+	}
+	tmpl := []string{"spec", "template", "spec"}
+	devDisks, _, _ := unstructured.NestedSlice(vm.Object, append(tmpl, "domain", "devices", "disks")...)
+	vols, _, _ := unstructured.NestedSlice(vm.Object, append(tmpl, "volumes")...)
+	dvts, _, _ := unstructured.NestedSlice(vm.Object, "spec", "dataVolumeTemplates")
+	has := func(items []interface{}, name string, path ...string) bool {
+		for _, it := range items {
+			m, _ := it.(map[string]interface{})
+			if n, _, _ := unstructured.NestedString(m, path...); n == name {
+				return true
+			}
+		}
+		return false
+	}
+	for _, d := range disks {
+		disk, vol, dvt := DataDiskParts(d)
+		if !has(devDisks, d.Name, "name") {
+			devDisks = append(devDisks, disk)
+		}
+		if !has(vols, d.Name, "name") {
+			vols = append(vols, vol)
+		}
+		if !has(dvts, d.DVName, "metadata", "name") {
+			dvts = append(dvts, dvt)
+		}
+	}
+	if err := unstructured.SetNestedSlice(vm.Object, devDisks, append(tmpl, "domain", "devices", "disks")...); err != nil {
+		return err
+	}
+	if err := unstructured.SetNestedSlice(vm.Object, vols, append(tmpl, "volumes")...); err != nil {
+		return err
+	}
+	return unstructured.SetNestedSlice(vm.Object, dvts, "spec", "dataVolumeTemplates")
+}
+
+// EnsureVMDataDisks adds the data disks a VM lacks to its template and its
+// dataVolumeTemplates (KubeVirt then creates the DataVolumes). They reach the
+// guest at the VM's next start.
+func (c *Client) EnsureVMDataDisks(ctx context.Context, namespace, name string, disks []VMDataDisk) error {
+	res := c.DynamicClient.Resource(vmGVR).Namespace(namespace)
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		vm, err := res.Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return err
+		}
+		before := vm.DeepCopy()
+		if err := AddDataDisks(vm, disks); err != nil {
+			return err
+		}
+		if equality.Semantic.DeepEqual(before.Object, vm.Object) {
+			return nil
+		}
+		_, err = res.Update(ctx, vm, metav1.UpdateOptions{})
+		return err
+	})
+}
+
+// VMIHasVolumes reports whether the VM's running instance exists and has
+// every named volume (data disks only reach an instance when it starts).
+func (c *Client) VMIHasVolumes(ctx context.Context, namespace, name string, volumes []string) (running, all bool, err error) {
+	vmi, err := c.DynamicClient.Resource(vmiGVR).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
+	if errors.IsNotFound(err) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, fmt.Errorf("getting VMI %s: %w", name, err)
+	}
+	have := map[string]bool{}
+	vols, _, _ := unstructured.NestedSlice(vmi.Object, "spec", "volumes")
+	for _, v := range vols {
+		if m, ok := v.(map[string]interface{}); ok {
+			if n, _ := m["name"].(string); n != "" {
+				have[n] = true
+			}
+		}
+	}
+	for _, n := range volumes {
+		if !have[n] {
+			return true, false, nil
+		}
+	}
+	return true, true, nil
 }

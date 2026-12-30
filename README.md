@@ -27,6 +27,7 @@ Validated on OpenShift **4.22** (PatternFly 6), installing nested OpenShift 4.22
 - **Credentials on the cluster page** — download the kubeconfig, reveal the kubeadmin password, copy an `oc login` command.
 - **Nested storage (optional)** — the KubeVirt CSI driver gives the nested cluster a default `kubevirt-csi` StorageClass backed by one host StorageClass, with snapshots when the host has a matching VolumeSnapshotClass. All images come from the nested release payload. A storage quota on the cluster namespace caps host usage.
 - **Nested OpenShift Virtualization (optional)** — installed and configured to use nested storage, so the nested cluster can run VMs. Plan for ~180 GiB of extra host storage for its boot images.
+- **Data disks for your own storage system (optional)** — blank disks on the nodes for ODF, Rook or Portworx, with or without the nested storage above; optionally Shift-on-Shift installs ODF on them. Add more later from the cluster page.
 - **Add storage or virtualization later** — a Ready cluster's page offers both as day-2 actions, with a rolling or all-at-once restart of the nodes for virtualization.
 - **Clean teardown** — deleting a cluster removes its VMs, disks, snapshots and namespace.
 
@@ -95,6 +96,38 @@ A Ready cluster's page (Manage) offers **Add nested storage** and **Add OpenShif
 - The cluster runs phase `EnableStorage` (storage only) or `EnableVirtualization`, keeps its URLs and credentials available, and returns to Ready with the result in `StorageReady` / `VirtualizationReady`. A failed attempt can be repeated.
 - Measured on a 3-master compact cluster with ODF RBD: storage about 2–4 minutes; virtualization on top of it with a rolling restart about 20 minutes (about 5 minutes per node, then the install); virtualization directly on a fresh cluster with all nodes at once about 22 minutes, storage included.
 - API: `POST /api/v1/clusters/{name}/enable-storage` with `{"virtualization": bool, "infraStorageClassName": "...", "allowanceGi": n, "restartMode": "rolling" | "simultaneous"}` (all optional; storage only by default). Needs `update` on the NestedCluster, like make-master.
+
+## Data disks for your own storage system (optional)
+
+The Storage step's **Data disks on the nodes** attaches blank disks to the nested nodes, for a storage system you run in the nested cluster: ODF on attached devices, Rook, Portworx, and so on. It works with or without the nested storage above (or instead of it).
+
+- **What you choose:** disks per node (1–4), size, which nodes (the workers when there are any, else the masters), and the host StorageClass (the VM disks' class by default).
+- **What the nodes see:** virtio disks after the root disk, `/dev/disk/by-id/virtio-sos-data-1`, `-2`, … (the same names on every node), vendor `0x1af4`. The root disk stays `/dev/vda`; the install is pinned to it. They report as rotational, so a storage wizard filtering on SSD/NVMe skips them: choose all disk types, or use the paths.
+- **Keep your storage system off the nested storage volumes:** KubeVirt CSI attaches its volumes as SCSI disks (vendor `QEMU`) on the same nodes. Give your storage system the `by-id` paths above, or filter on the vendor `0x1af4`. For example, with the Local Storage Operator:
+  ```yaml
+  apiVersion: local.storage.openshift.io/v1
+  kind: LocalVolume
+  metadata: {name: data-disks, namespace: openshift-local-storage}
+  spec:
+    storageClassDevices:
+    - storageClassName: data-disks
+      volumeMode: Block
+      devicePaths: [/dev/disk/by-id/virtio-sos-data-1]
+  ```
+- **Live migration:** on a class with RWX Block (the VM class always has it) the nodes stay live-migratable; on another class they are restarted by a host drain or the descheduler instead. The wizard warns.
+- **Storage quota:** with nested storage, the disks count with the VM disks; the allowance is for nested volumes on top.
+- **Later:** a Ready cluster's page offers **Add data disks** (count, size, nodes, class). The nodes that get disks restart to attach them, rolling with a drain by default or all at once, like the virtualization restart (phase `AddDataDisks`, result in `DataDisksReady`). New disks continue the numbering. Disks cannot be removed (that would destroy what is on them); they go with the cluster. If an addition fails, **Retry attaching data disks** restarts only the nodes still without them. API: `POST /api/v1/clusters/{name}/data-disks` with `{"count": n, "sizeGi": n, "roles": ["worker"], "storageClassName": "...", "restartMode": "rolling" | "simultaneous"}`, or `{"retry": true}`.
+- **Express:** a cluster with data disks cannot become a master. A clone gets its own blank data disks from its own spec.
+- **Quick clusters:** Lab Defaults can give every quick cluster data disks.
+
+### OpenShift Data Foundation on the data disks (optional)
+
+**Install OpenShift Data Foundation on these disks** (OpenShift clusters; ODF comes from the Red Hat catalog) installs the Local Storage Operator and ODF in the nested cluster after it is Ready (phase `ConfigureODF`, result in `ODFReady`, never fails the install):
+
+- LocalVolumes (one per node) on the data disks' `by-id` paths turn them into PVs (StorageClass `sos-data-disks`), and a StorageCluster makes every disk an OSD: lean resource profile, flexible scaling (failure domain host, 3 copies), no Multicloud Object Gateway.
+- Needs data disks on at least 3 nodes ODF can run on: the workers, or the masters of a compact cluster. The lean profile needs at least 24 vCPU and 72 GiB of memory in total on those nodes, on top of what OpenShift uses; the wizard warns when they have less.
+- Without the KubeVirt CSI driver, `ocs-storagecluster-ceph-rbd` becomes the default StorageClass; with it, `kubevirt-csi` stays the default.
+- A Ready cluster with enough data disks offers **Add OpenShift Data Foundation** (no node restart; API `POST /api/v1/clusters/{name}/enable-odf`). Disks added later become OSDs.
 
 ## Shift-on-Shift Express (clone from a master)
 

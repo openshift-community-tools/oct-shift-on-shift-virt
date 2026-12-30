@@ -43,8 +43,9 @@ import {
 import CommunityDisclaimer from '../shared/CommunityDisclaimer';
 import ConfigViewer from './ConfigViewer';
 import EnableStorageModal from './EnableStorageModal';
+import AddDataDisksModal from './AddDataDisksModal';
 import { VMPower, VMPowerLabel, vmPowerIssue, vmStateCounts } from './VMPowerStatus';
-import { deleteCluster, fetchCluster, fetchExternalCA, fetchKubeadmin, fetchKubeconfig } from '../../utils/api';
+import { deleteCluster, enableODF, fetchCluster, fetchExternalCA, fetchKubeadmin, fetchKubeconfig, retryDataDisks } from '../../utils/api';
 
 const I18N = 'plugin__oct-shift-on-shift-virt';
 
@@ -79,6 +80,11 @@ interface ClusterDetail {
     infra?: { count: number };
     storage?: { enabled?: boolean };
     virtualization?: { enabled?: boolean };
+    /** Blank disks for a storage system in the nested cluster (roles written out by the API). */
+    dataDisks?: Array<{ count: number; sizeGi: number; roles?: string[]; storageClassName?: string }>;
+    storageClassName?: string;
+    nodeNames?: Array<{ name: string; role: 'master' | 'worker' | 'infra' }>;
+    odf?: { enabled?: boolean };
   };
   status: {
     phase: string;
@@ -142,6 +148,8 @@ const FEATURE_CONDITIONS: Array<{ type: string; label: string }> = [
   { type: 'StorageReady', label: 'Nested storage' },
   { type: 'VirtualizationReady', label: 'OpenShift Virtualization' },
   { type: 'HostRoutesReady', label: 'Host routes' },
+  { type: 'DataDisksReady', label: 'Data disks attached' },
+  { type: 'ODFReady', label: 'OpenShift Data Foundation' },
   { type: 'Isolated', label: 'Isolated from its master' },
 ];
 
@@ -157,6 +165,9 @@ const ClusterDetailPage: FC = () => {
   const [actionError, setActionError] = useState<string | undefined>();
   // Day-2 "add nested storage / OpenShift Virtualization" dialog: which one, or closed.
   const [enableDialog, setEnableDialog] = useState<'storage' | 'virtualization'>();
+  const [dataDisksDialog, setDataDisksDialog] = useState(false);
+  const [odfDialog, setOdfDialog] = useState(false);
+  const [odfStarting, setOdfStarting] = useState(false);
   // Controlled ExpandableSection needs an onToggle, otherwise clicking does
   // nothing: once the cluster was Ready the log was collapsed forever and
   // looked empty.
@@ -249,7 +260,10 @@ const ClusterDetailPage: FC = () => {
   // EnableStorage / EnableVirtualization are day-2 changes on a running
   // cluster: keep its URLs, kubeconfig and kubeadmin available (a restart for
   // virtualization can take a while).
-  const isUsable = isReady || status.phase === 'EnableStorage' || status.phase === 'EnableVirtualization';
+  // Installed and running: its URLs and credentials stay on screen (day-2 work, ODF install).
+  const isUsable =
+    isReady ||
+    ['EnableStorage', 'EnableVirtualization', 'AddDataDisks', 'EnableODF', 'ConfigureODF'].includes(status.phase);
   const fqdn = spec.source?.internalName
     ? `${spec.source.internalName}.${spec.source.internalBaseDomain}`
     : `${spec.clusterName}.${spec.baseDomain}`;
@@ -268,6 +282,29 @@ const ClusterDetailPage: FC = () => {
   const virtualizationReady = !!spec.virtualization?.enabled && conditionTrue('VirtualizationReady');
   const canAddStorage = isReady && !storageReady && !spec.virtualization?.enabled;
   const canAddVirtualization = isReady && !virtualizationReady;
+  // Data disks: up to 4 entries (each addition is one).
+  const canAddDataDisks = isReady && (spec.dataDisks?.length ?? 0) < 4;
+  // A failed addition: attach the disks already in the spec again (no new entry).
+  const dataDisksFailed = status.conditions?.some((c) => c.type === 'DataDisksReady' && c.status === 'False') ?? false;
+  const canRetryDataDisks = isReady && dataDisksFailed && (spec.dataDisks?.length ?? 0) > 0;
+  const roleCounts = { master: 0, worker: 0, infra: 0 };
+  if (spec.nodeNames?.length) {
+    spec.nodeNames.forEach((n) => {
+      roleCounts[n.role] += 1;
+    });
+  } else {
+    roleCounts.master = spec.masters?.count ?? 0;
+    roleCounts.worker = spec.workers?.count ?? 0;
+    roleCounts.infra = spec.infra?.count ?? 0;
+  }
+  // ODF: OpenShift, data disks on 3 schedulable nodes (masters only without workers), not working yet.
+  const odfRoleList: Array<'master' | 'worker' | 'infra'> =
+    roleCounts.worker > 0 || roleCounts.infra > 0 ? ['worker', 'infra'] : ['master'];
+  const odfNodes = odfRoleList
+    .filter((r) => (spec.dataDisks || []).some((d) => (d.roles || []).includes(r)))
+    .reduce((n, r) => n + roleCounts[r], 0);
+  const canAddODF =
+    isReady && spec.distribution !== 'OKD' && odfNodes >= 3 && !(spec.odf?.enabled && conditionTrue('ODFReady'));
   const nodeCount = (spec.masters?.count ?? 0) + (spec.workers?.count ?? 0) + (spec.infra?.count ?? 0);
   const vmNamespace = spec.namespace || `${spec.clusterName}-ns`;
   const vmIssue = vmPowerIssue(status.phase, cluster.vms, vmNamespace, t);
@@ -516,6 +553,25 @@ const ClusterDetailPage: FC = () => {
                     {status.releaseVersion || cluster.spec.ocpVersion}
                   </DescriptionListDescription>
                 </DescriptionListGroup>
+                {(cluster.spec.dataDisks || []).length > 0 && (
+                  <DescriptionListGroup>
+                    <DescriptionListTerm>{t('Data disks')}</DescriptionListTerm>
+                    <DescriptionListDescription>
+                      {(cluster.spec.dataDisks || []).map((d, i) => (
+                        <div key={i}>
+                          {t('{{count}} x {{size}} GiB per node: {{roles}}', {
+                            count: d.count,
+                            size: d.sizeGi,
+                            roles: (d.roles || []).join(', '),
+                          })}
+                        </div>
+                      ))}
+                      <div className="pf-v6-u-color-200">
+                        {t('/dev/disk/by-id/virtio-sos-data-1, -2, ... on each node')}
+                      </div>
+                    </DescriptionListDescription>
+                  </DescriptionListGroup>
+                )}
                 <DescriptionListGroup>
                   <DescriptionListTerm>{t('Network plugin')}</DescriptionListTerm>
                   <DescriptionListDescription>
@@ -563,6 +619,38 @@ const ClusterDetailPage: FC = () => {
                   <SplitItem>
                     <Button variant="secondary" onClick={() => setEnableDialog('virtualization')}>
                       {t('Add {{virt}}', { virt: virtProductName(cluster.spec.distribution) })}
+                    </Button>
+                  </SplitItem>
+                )}
+                {canAddDataDisks && (
+                  <SplitItem>
+                    <Button variant="secondary" onClick={() => setDataDisksDialog(true)}>
+                      {t('Add data disks')}
+                    </Button>
+                  </SplitItem>
+                )}
+                {canRetryDataDisks && (
+                  <SplitItem>
+                    <Button
+                      variant="secondary"
+                      onClick={async () => {
+                        try {
+                          await retryDataDisks(name || '');
+                          loadCluster();
+                        } catch (e) {
+                          const body = (e as { json?: { error?: string } })?.json;
+                          setActionError(body?.error || (e instanceof Error ? e.message : String(e)));
+                        }
+                      }}
+                    >
+                      {t('Retry attaching data disks')}
+                    </Button>
+                  </SplitItem>
+                )}
+                {canAddODF && (
+                  <SplitItem>
+                    <Button variant="secondary" onClick={() => setOdfDialog(true)}>
+                      {t('Add OpenShift Data Foundation')}
                     </Button>
                   </SplitItem>
                 )}
@@ -682,6 +770,60 @@ const ClusterDetailPage: FC = () => {
             loadCluster();
           }}
         />
+      )}
+
+      {dataDisksDialog && name && (
+        <AddDataDisksModal
+          clusterName={name}
+          roleCounts={roleCounts}
+          nodeCount={nodeCount}
+          vmStorageClass={cluster?.spec.storageClassName || ''}
+          onClose={() => setDataDisksDialog(false)}
+          onStarted={() => {
+            setDataDisksDialog(false);
+            loadCluster();
+          }}
+        />
+      )}
+
+      {odfDialog && name && (
+        <Modal isOpen onClose={() => setOdfDialog(false)} variant="small">
+          <ModalHeader title={t('Add OpenShift Data Foundation')} />
+          <ModalBody>
+            <p>
+              {t(
+                'Installs the Local Storage Operator and ODF (lean profile) from the Red Hat catalog in {{cluster}}, and makes every data disk on its {{n}} storage nodes an OSD. Nodes do not restart. It takes about 30-45 minutes and needs at least 24 vCPU and 72 GiB of memory in total on those nodes.',
+                { cluster: name, n: odfNodes },
+              )}
+            </p>
+            {actionError && <Alert variant="danger" isInline title={actionError} />}
+          </ModalBody>
+          <ModalFooter>
+            <Button
+              variant="primary"
+              isLoading={odfStarting}
+              isDisabled={odfStarting}
+              onClick={async () => {
+                setOdfStarting(true);
+                try {
+                  await enableODF(name);
+                  setOdfDialog(false);
+                  loadCluster();
+                } catch (e) {
+                  const body = (e as { json?: { error?: string } })?.json;
+                  setActionError(body?.error || (e instanceof Error ? e.message : String(e)));
+                } finally {
+                  setOdfStarting(false);
+                }
+              }}
+            >
+              {t('Install ODF')}
+            </Button>
+            <Button variant="link" onClick={() => setOdfDialog(false)}>
+              {t('Cancel')}
+            </Button>
+          </ModalFooter>
+        </Modal>
       )}
 
       {showDelete && (

@@ -49,6 +49,10 @@ type LabSettings struct {
 	PublishHostRoutes bool `json:"publishHostRoutes,omitempty"`
 	// PublishAppRoutes: quick clusters publish all application routes.
 	PublishAppRoutes bool `json:"publishAppRoutes,omitempty"`
+	// DataDiskCount data disks of DataDiskSizeGi on every quick-cluster node
+	// (compact: the masters), on the VM StorageClass; 0 = none.
+	DataDiskCount  int `json:"dataDiskCount,omitempty"`
+	DataDiskSizeGi int `json:"dataDiskSizeGi,omitempty"`
 }
 
 // WithDefaults fills unset compact-node sizes with the wizard's defaults.

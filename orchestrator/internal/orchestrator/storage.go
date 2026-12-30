@@ -4,6 +4,7 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"sort"
@@ -396,6 +397,9 @@ func nestedClaimPropertySets(host []claimPropertySet) (sets []claimPropertySet, 
 	return sets, rwxBlock
 }
 
+// errNoClaimPropertySets: the class's StorageProfile names no access modes.
+var errNoClaimPropertySets = errors.New("no claimPropertySets")
+
 // hostClaimPropertySets reads the host StorageProfile of the infra class. An
 // error means "unknown", and callers must fall back to the RWO-only sets.
 func (s *StepExecutor) hostClaimPropertySets(ctx context.Context, sc string) ([]claimPropertySet, error) {
@@ -407,7 +411,7 @@ func (s *StepExecutor) hostClaimPropertySets(ctx context.Context, sc string) ([]
 	}
 	raw, found, err := unstructured.NestedSlice(sp.Object, "status", "claimPropertySets")
 	if err != nil || !found {
-		return nil, fmt.Errorf("host StorageProfile %s has no claimPropertySets", sc)
+		return nil, fmt.Errorf("host StorageProfile %s: %w", sc, errNoClaimPropertySets)
 	}
 	var out []claimPropertySet
 	b, _ := json.Marshal(raw)
@@ -507,6 +511,22 @@ func storageQuotaGi(existingBytes int64, allowanceGi int, virtualization bool) i
 }
 
 func (s *StepExecutor) ensureStorageQuota(ctx context.Context, nc *crd.NestedCluster) (int64, error) {
+	return s.ensureStorageQuotaWith(ctx, nc, 0)
+}
+
+// storageQuotaExists reports whether the cluster namespace has its storage
+// quota (only clusters with nested storage do).
+func (s *StepExecutor) storageQuotaExists(ctx context.Context, nc *crd.NestedCluster) (bool, error) {
+	_, err := s.client.Clientset.CoreV1().ResourceQuotas(nc.Spec.Namespace).Get(ctx, nc.Spec.ClusterName+"-storage", metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// ensureStorageQuotaWith is ensureStorageQuota with room for extra bytes of
+// disks about to be created (day-2 data disks).
+func (s *StepExecutor) ensureStorageQuotaWith(ctx context.Context, nc *crd.NestedCluster, extra int64) (int64, error) {
 	ns := nc.Spec.Namespace
 	pvcs, err := s.client.Clientset.CoreV1().PersistentVolumeClaims(ns).List(ctx, metav1.ListOptions{})
 	if err != nil {
@@ -521,7 +541,7 @@ func (s *StepExecutor) ensureStorageQuota(ctx context.Context, nc *crd.NestedClu
 			existing += q.Value()
 		}
 	}
-	hardGi := storageQuotaGi(existing, nc.Spec.Storage.AllowanceGi, nc.Spec.Virtualization.Enabled)
+	hardGi := storageQuotaGi(existing+extra, nc.Spec.Storage.AllowanceGi, nc.Spec.Virtualization.Enabled)
 	quota := &corev1.ResourceQuota{
 		ObjectMeta: metav1.ObjectMeta{Name: nc.Spec.ClusterName + "-storage", Namespace: ns,
 			Labels: map[string]string{"oct-shift-on-shift-virt/cluster": nc.Spec.ClusterName}},

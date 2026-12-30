@@ -64,13 +64,22 @@ const (
 	// separate name only so the phase shown to users says what is happening.
 	PhaseEnableStorage        ClusterPhase = "EnableStorage"
 	PhaseEnableVirtualization ClusterPhase = "EnableVirtualization"
-	PhaseCloneVMs             ClusterPhase = "CloneVMs"
-	PhaseWaitCloneAPI         ClusterPhase = "WaitCloneAPI"
-	PhaseSanitize             ClusterPhase = "Sanitize"
-	PhaseCloneCreds           ClusterPhase = "CloneCredentials"
-	PhaseFinishIsolate        ClusterPhase = "FinishIsolation"
-	PhaseFailed               ClusterPhase = "Failed"
-	PhaseDeleting             ClusterPhase = "Deleting"
+	// PhaseAddDataDisks adds data disks to a Ready cluster (day 2, through
+	// the API): the new spec.dataDisks entry goes into the node VMs, which
+	// restart to attach them; then back to Ready (DataDisksReady says how).
+	PhaseAddDataDisks ClusterPhase = "AddDataDisks"
+	// PhaseConfigureODF installs OpenShift Data Foundation on the data disks
+	// (spec.odf), non-fatal like ConfigureStorage; PhaseEnableODF is the same
+	// step requested on a Ready cluster (day 2), then back to Ready.
+	PhaseConfigureODF  ClusterPhase = "ConfigureODF"
+	PhaseEnableODF     ClusterPhase = "EnableODF"
+	PhaseCloneVMs      ClusterPhase = "CloneVMs"
+	PhaseWaitCloneAPI  ClusterPhase = "WaitCloneAPI"
+	PhaseSanitize      ClusterPhase = "Sanitize"
+	PhaseCloneCreds    ClusterPhase = "CloneCredentials"
+	PhaseFinishIsolate ClusterPhase = "FinishIsolation"
+	PhaseFailed        ClusterPhase = "Failed"
+	PhaseDeleting      ClusterPhase = "Deleting"
 )
 
 var PhaseOrder = []ClusterPhase{
@@ -96,6 +105,7 @@ var PhaseOrder = []ClusterPhase{
 	PhasePublishRoutes,
 	PhaseConfigureStorage,
 	PhaseConfigureVirtualization,
+	PhaseConfigureODF,
 	PhaseReady,
 }
 
@@ -118,6 +128,7 @@ var ClonePhaseOrder = []ClusterPhase{
 	// nested storage); both are skipped unless requested, and non-fatal.
 	PhaseConfigureStorage,
 	PhaseConfigureVirtualization,
+	PhaseConfigureODF,
 	PhaseFinishIsolate,
 	PhaseReady,
 }
@@ -179,10 +190,17 @@ type NestedClusterSpec struct {
 	// Storage exposes a host StorageClass to the nested cluster. Virtualization
 	// installs OpenShift Virtualization in the nested cluster and requires
 	// Storage (enabling it implies storage).
-	Storage                StorageConfig        `json:"storage,omitempty"`
-	Virtualization         VirtualizationConfig `json:"virtualization,omitempty"`
-	InstallConfigOverrides string               `json:"installConfigOverrides,omitempty"`
-	AgentConfigOverrides   string               `json:"agentConfigOverrides,omitempty"`
+	Storage        StorageConfig        `json:"storage,omitempty"`
+	Virtualization VirtualizationConfig `json:"virtualization,omitempty"`
+	// DataDisks adds blank disks to node VMs, for a storage system inside the
+	// nested cluster (ODF, Rook, ...): see datadisks.go. Append-only (CEL):
+	// a day-2 addition is a new entry.
+	DataDisks []DataDiskSet `json:"dataDisks,omitempty"`
+	// ODF installs OpenShift Data Foundation in the nested cluster on its
+	// data disks (OpenShift only; datadisks.go).
+	ODF                    ODFConfig `json:"odf,omitempty"`
+	InstallConfigOverrides string    `json:"installConfigOverrides,omitempty"`
+	AgentConfigOverrides   string    `json:"agentConfigOverrides,omitempty"`
 }
 
 // StorageConfig controls nested-cluster storage backed by the host.
@@ -425,6 +443,10 @@ func (nc *NestedCluster) MasterRefusal() string {
 		return "a clone cannot become a master (make the master from an installed cluster)"
 	case nc.Spec.Storage.Enabled || nc.Spec.Virtualization.Enabled:
 		return "clusters with nested storage or virtualization cannot become masters yet"
+	case len(nc.Spec.DataDisks) > 0:
+		// A storage system on them would reach the clones half-copied; each
+		// clone gets its own blank data disks instead.
+		return "clusters with data disks cannot become masters (a clone gets its own data disks)"
 	case nc.Status.LoadBalancer != LoadBalancerBastion:
 		return "only clusters with the bastion load balancer (0.3.0 or later) can become masters"
 	}
@@ -480,6 +502,12 @@ func (nc *NestedCluster) RestartModeOf() string {
 const (
 	ConditionStorageReady        = "StorageReady"
 	ConditionVirtualizationReady = "VirtualizationReady"
+	// ConditionDataDisksReady: every node VM runs with its data disks
+	// (set by a day-2 addition).
+	ConditionDataDisksReady = "DataDisksReady"
+	// ConditionODFReady: OpenShift Data Foundation is installed on the data
+	// disks and its StorageCluster is Ready.
+	ConditionODFReady = "ODFReady"
 )
 
 // ConditionTrue reports whether condition t is present with status True.
